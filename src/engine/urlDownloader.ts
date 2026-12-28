@@ -98,11 +98,14 @@ function authHeaders(apiKey?: string, includeJson = false): Record<string, strin
   return h;
 }
 
+export const DEFAULT_CLOUD_ENDPOINT = 'https://format-factory-helper.onrender.com';
+export const DEFAULT_LOCAL_ENDPOINT = 'http://127.0.0.1:8787';
+
 export async function checkHelperHealth(baseUrl: string): Promise<HelperHealth> {
   const clean = normalizeBaseUrl(baseUrl);
   if (!clean) return { online: false };
   const ctrl = new AbortController();
-  const timeoutMs = isLocalEndpoint(clean) ? 2500 : 12000;
+  const timeoutMs = isLocalEndpoint(clean) ? 2500 : 45000;
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(`${clean}/health`, {

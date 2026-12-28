@@ -22,6 +22,8 @@ import {
 import { Lang, translations } from '../i18n/translations';
 import { AudioFormatId, formatBytes } from '../engine/formats';
 import {
+  DEFAULT_CLOUD_ENDPOINT,
+  DEFAULT_LOCAL_ENDPOINT,
   DirectoryHandleLike,
   DownloadMediaMode,
   HelperHealth,
@@ -34,6 +36,7 @@ import {
   fetchHelperFileBlob,
   getHelperFileUrl,
   isDirectoryPickerSupported,
+  isLocalEndpoint,
   parseBatchUrls,
   pickBrowserDirectory,
   pickHelperFolder,
@@ -77,10 +80,10 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
   const [endpoint, setEndpoint] = useState(() => {
     const fromQuery = new URLSearchParams(window.location.search).get('api');
     if (fromQuery?.trim()) {
-      localStorage.setItem('ff_helper_url', fromQuery.trim());
+      localStorage.setItem('ff_helper_url_v2', fromQuery.trim());
       return fromQuery.trim();
     }
-    return localStorage.getItem('ff_helper_url') || 'http://127.0.0.1:8787';
+    return localStorage.getItem('ff_helper_url_v2') || DEFAULT_CLOUD_ENDPOINT;
   });
   const [apiKey, setApiKey] = useState(() => localStorage.getItem('ff_api_key') || '');
   const [helper, setHelper] = useState<HelperHealth>({ online: false });
@@ -130,7 +133,7 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
   }, [refreshHelper]);
 
   useEffect(() => {
-    localStorage.setItem('ff_helper_url', endpoint);
+    localStorage.setItem('ff_helper_url_v2', endpoint);
   }, [endpoint]);
 
   useEffect(() => {
@@ -473,16 +476,30 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
             <span
               className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold"
               style={{
-                background: helper.online ? 'var(--success-soft)' : 'var(--warning-soft)',
-                color: helper.online ? 'var(--success)' : 'var(--warning)',
+                background: helper.online
+                  ? 'var(--success-soft)'
+                  : checkingHelper && !isLocalEndpoint(endpoint)
+                    ? 'var(--accent-soft)'
+                    : 'var(--warning-soft)',
+                color: helper.online
+                  ? 'var(--success)'
+                  : checkingHelper && !isLocalEndpoint(endpoint)
+                    ? 'var(--accent)'
+                    : 'var(--warning)',
               }}
             >
-              <Plug className="h-3.5 w-3.5" />
+              {checkingHelper && !helper.online && !isLocalEndpoint(endpoint) ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Plug className="h-3.5 w-3.5" />
+              )}
               {helper.online
                 ? helper.remote
                   ? t.urlCloudOnline
                   : t.urlHelperOnline
-                : t.urlHelperOffline}
+                : checkingHelper && !isLocalEndpoint(endpoint)
+                  ? t.urlCloudWaking
+                  : t.urlHelperOffline}
             </span>
 
             <button
@@ -585,12 +602,56 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
               style={{ borderColor: 'var(--border-color)' }}
             >
               <div className="md:col-span-7">
-                <label
-                  className="mb-1 block text-[11px] font-bold"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {t.urlEndpointLabel}
-                </label>
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    className="block text-[11px] font-bold"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {t.urlEndpointLabel}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEndpoint(DEFAULT_CLOUD_ENDPOINT);
+                        refreshHelper(DEFAULT_CLOUD_ENDPOINT);
+                      }}
+                      className="rounded-md px-2 py-0.5 text-[10px] font-bold transition cursor-pointer"
+                      style={{
+                        background:
+                          endpoint === DEFAULT_CLOUD_ENDPOINT
+                            ? 'var(--accent)'
+                            : 'var(--bg-card)',
+                        color:
+                          endpoint === DEFAULT_CLOUD_ENDPOINT
+                            ? 'var(--accent-text)'
+                            : 'var(--text-muted)',
+                      }}
+                    >
+                      {t.urlPresetCloud}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEndpoint(DEFAULT_LOCAL_ENDPOINT);
+                        refreshHelper(DEFAULT_LOCAL_ENDPOINT);
+                      }}
+                      className="rounded-md px-2 py-0.5 text-[10px] font-bold transition cursor-pointer"
+                      style={{
+                        background:
+                          endpoint === DEFAULT_LOCAL_ENDPOINT
+                            ? 'var(--accent)'
+                            : 'var(--bg-card)',
+                        color:
+                          endpoint === DEFAULT_LOCAL_ENDPOINT
+                            ? 'var(--accent-text)'
+                            : 'var(--text-muted)',
+                      }}
+                    >
+                      {t.urlPresetLocal}
+                    </button>
+                  </div>
+                </div>
                 <div className="flex gap-2">
                   <input
                     type="text"
