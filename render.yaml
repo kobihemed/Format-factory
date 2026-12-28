@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: format-factory-helper
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: FF_API_KEY
+        value: ""

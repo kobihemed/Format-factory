@@ -7,6 +7,8 @@ export type VideoFormatOption = 'mp4' | 'mkv' | 'webm';
 
 export interface HelperHealth {
   online: boolean;
+  remote?: boolean;
+  authRequired?: boolean;
   version?: string;
   ytdlp?: string | null;
   ffmpeg?: boolean;
@@ -80,11 +82,28 @@ export function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
+export function isLocalEndpoint(urlStr: string): boolean {
+  try {
+    const u = new URL(normalizeBaseUrl(urlStr));
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+  } catch {
+    return false;
+  }
+}
+
+function authHeaders(apiKey?: string, includeJson = false): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (includeJson) h['Content-Type'] = 'application/json';
+  if (apiKey?.trim()) h['X-API-Key'] = apiKey.trim();
+  return h;
+}
+
 export async function checkHelperHealth(baseUrl: string): Promise<HelperHealth> {
   const clean = normalizeBaseUrl(baseUrl);
   if (!clean) return { online: false };
   const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), 2500);
+  const timeoutMs = isLocalEndpoint(clean) ? 2500 : 12000;
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(`${clean}/health`, {
       method: 'GET',
@@ -94,6 +113,8 @@ export async function checkHelperHealth(baseUrl: string): Promise<HelperHealth> 
     const data = await res.json();
     return {
       online: Boolean(data?.ok),
+      remote: Boolean(data?.remote) || !isLocalEndpoint(clean),
+      authRequired: Boolean(data?.authRequired),
       version: data?.version,
       ytdlp: data?.ytdlp ?? null,
       ffmpeg: Boolean(data?.ffmpeg),
@@ -109,11 +130,12 @@ export async function checkHelperHealth(baseUrl: string): Promise<HelperHealth> 
 export async function pickHelperFolder(
   baseUrl: string,
   initialDir: string,
+  apiKey?: string,
 ): Promise<string | null> {
   const clean = normalizeBaseUrl(baseUrl);
   const res = await fetch(`${clean}/pick-folder`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders(apiKey, true),
     body: JSON.stringify({ initialDir }),
   });
   if (!res.ok) return null;
@@ -135,11 +157,12 @@ export interface HelperDownloadRequest {
 export async function startHelperDownload(
   baseUrl: string,
   req: HelperDownloadRequest,
+  apiKey?: string,
 ): Promise<string> {
   const clean = normalizeBaseUrl(baseUrl);
   const res = await fetch(`${clean}/download`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders(apiKey, true),
     body: JSON.stringify(req),
   });
   if (!res.ok) {
@@ -154,22 +177,46 @@ export async function startHelperDownload(
 export async function pollHelperJob(
   baseUrl: string,
   jobId: string,
+  apiKey?: string,
 ): Promise<HelperJobSnapshot> {
   const clean = normalizeBaseUrl(baseUrl);
-  const res = await fetch(`${clean}/status/${encodeURIComponent(jobId)}`);
+  const res = await fetch(`${clean}/status/${encodeURIComponent(jobId)}`, {
+    headers: authHeaders(apiKey),
+  });
   if (!res.ok) throw new Error(`Status check failed (${res.status})`);
   return (await res.json()) as HelperJobSnapshot;
 }
 
-export async function cancelHelperJob(baseUrl: string, jobId: string): Promise<void> {
+export async function cancelHelperJob(
+  baseUrl: string,
+  jobId: string,
+  apiKey?: string,
+): Promise<void> {
   const clean = normalizeBaseUrl(baseUrl);
   await fetch(`${clean}/cancel/${encodeURIComponent(jobId)}`, {
     method: 'POST',
+    headers: authHeaders(apiKey),
   }).catch(() => {});
 }
 
-export function getHelperFileUrl(baseUrl: string, jobId: string): string {
-  return `${normalizeBaseUrl(baseUrl)}/file/${encodeURIComponent(jobId)}`;
+export function getHelperFileUrl(
+  baseUrl: string,
+  jobId: string,
+  apiKey?: string,
+): string {
+  const base = `${normalizeBaseUrl(baseUrl)}/file/${encodeURIComponent(jobId)}`;
+  return apiKey?.trim() ? `${base}?key=${encodeURIComponent(apiKey.trim())}` : base;
+}
+
+export async function fetchHelperFileBlob(
+  baseUrl: string,
+  jobId: string,
+  apiKey?: string,
+): Promise<Blob> {
+  const url = getHelperFileUrl(baseUrl, jobId, apiKey);
+  const res = await fetch(url, { headers: authHeaders(apiKey) });
+  if (!res.ok) throw new Error(`Failed to fetch downloaded file (HTTP ${res.status})`);
+  return await res.blob();
 }
 
 const DIRECT_MEDIA_EXTS = new Set([

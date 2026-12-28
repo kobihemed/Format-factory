@@ -31,6 +31,7 @@ import {
   checkHelperHealth,
   detectPlatform,
   downloadDirectUrlInBrowser,
+  fetchHelperFileBlob,
   getHelperFileUrl,
   isDirectoryPickerSupported,
   parseBatchUrls,
@@ -73,9 +74,15 @@ const AUDIO_FORMAT_CHOICES: AudioFormatId[] = ['mp3', 'm4a', 'wav', 'flac', 'ogg
 export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
   const t = translations[lang];
 
-  const [endpoint, setEndpoint] = useState(
-    () => localStorage.getItem('ff_helper_url') || 'http://127.0.0.1:8787',
-  );
+  const [endpoint, setEndpoint] = useState(() => {
+    const fromQuery = new URLSearchParams(window.location.search).get('api');
+    if (fromQuery?.trim()) {
+      localStorage.setItem('ff_helper_url', fromQuery.trim());
+      return fromQuery.trim();
+    }
+    return localStorage.getItem('ff_helper_url') || 'http://127.0.0.1:8787';
+  });
+  const [apiKey, setApiKey] = useState(() => localStorage.getItem('ff_api_key') || '');
   const [helper, setHelper] = useState<HelperHealth>({ online: false });
   const [checkingHelper, setCheckingHelper] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
@@ -127,6 +134,10 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
   }, [endpoint]);
 
   useEffect(() => {
+    localStorage.setItem('ff_api_key', apiKey);
+  }, [apiKey]);
+
+  useEffect(() => {
     if (savePath) localStorage.setItem('ff_save_path', savePath);
   }, [savePath]);
 
@@ -138,11 +149,13 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
 
   const parsedUrls = useMemo(() => parseBatchUrls(urlText), [urlText]);
 
+  const isLocalHelper = helper.online && !helper.remote;
+
   const handlePickFolder = async () => {
     setPickingFolder(true);
     try {
-      if (helper.online) {
-        const chosen = await pickHelperFolder(endpoint, savePath);
+      if (isLocalHelper) {
+        const chosen = await pickHelperFolder(endpoint, savePath, apiKey);
         if (chosen) setSavePath(chosen);
       } else {
         const dir = await pickBrowserDirectory();
@@ -190,24 +203,53 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
     if (helperOnline) {
       update({ status: 'downloading', progress: 2, error: undefined });
       try {
-        const jobId = await startHelperDownload(endpoint, {
-          url: item.url,
-          mode: item.mode,
-          audioFormat: item.audioFormat,
-          audioQuality,
-          videoQuality: item.videoQuality,
-          videoFormat: item.videoFormat,
-          saveDir: savePath,
-          allowPlaylist,
-        });
+        const jobId = await startHelperDownload(
+          endpoint,
+          {
+            url: item.url,
+            mode: item.mode,
+            audioFormat: item.audioFormat,
+            audioQuality,
+            videoQuality: item.videoQuality,
+            videoFormat: item.videoFormat,
+            saveDir: savePath,
+            allowPlaylist,
+          },
+          apiKey,
+        );
         activeHelperJobsRef.current.set(item.id, jobId);
         update({ helperJobId: jobId });
 
         while (!stopAllRef.current) {
-          await new Promise((r) => setTimeout(r, 600));
-          const snap = await pollHelperJob(endpoint, jobId);
+          await new Promise((r) => setTimeout(r, 650));
+          const snap = await pollHelperJob(endpoint, jobId, apiKey);
 
           if (snap.status === 'done') {
+            let localSavedPath = snap.savedPath;
+            let blob: Blob | undefined;
+            let blobUrl: string | undefined;
+
+            // Remote cloud server: automatically pull file to user's computer!
+            if (helper.remote) {
+              update({
+                status: 'processing',
+                progress: 98,
+                speed: t.urlDownloadingToPc,
+                eta: '',
+                title: snap.title || item.title,
+              });
+              blob = await fetchHelperFileBlob(endpoint, jobId, apiKey);
+              const fname =
+                snap.fileName ||
+                `${snap.title || 'download'}.${item.mode === 'audio' ? item.audioFormat : item.videoFormat}`;
+              blobUrl = URL.createObjectURL(blob);
+              if (browserDir) {
+                localSavedPath = await saveBlobToDirectory(browserDir, fname, blob);
+              } else {
+                triggerSingleDownload(blobUrl, fname);
+              }
+            }
+
             update({
               status: 'done',
               progress: 100,
@@ -215,8 +257,10 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
               eta: '',
               title: snap.title || item.title,
               fileName: snap.fileName,
-              savedPath: snap.savedPath,
-              fileSize: snap.fileSize,
+              savedPath: localSavedPath,
+              fileSize: snap.fileSize || blob?.size || 0,
+              blob,
+              blobUrl,
             });
             break;
           }
@@ -358,7 +402,7 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
     stopAllRef.current = true;
     abortControllersRef.current.forEach((ctrl) => ctrl.abort());
     activeHelperJobsRef.current.forEach((jobId) => {
-      cancelHelperJob(endpoint, jobId);
+      cancelHelperJob(endpoint, jobId, apiKey);
     });
     setIsRunning(false);
   };
@@ -367,7 +411,7 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
     const ctrl = abortControllersRef.current.get(item.id);
     if (ctrl) ctrl.abort();
     if (item.helperJobId) {
-      cancelHelperJob(endpoint, item.helperJobId);
+      cancelHelperJob(endpoint, item.helperJobId, apiKey);
     }
     setQueue((prev) =>
       prev.map((q) => (q.id === item.id ? { ...q, status: 'cancelled' } : q)),
@@ -434,7 +478,11 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
               }}
             >
               <Plug className="h-3.5 w-3.5" />
-              {helper.online ? t.urlHelperOnline : t.urlHelperOffline}
+              {helper.online
+                ? helper.remote
+                  ? t.urlCloudOnline
+                  : t.urlHelperOnline
+                : t.urlHelperOffline}
             </span>
 
             <button
@@ -467,74 +515,125 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
         {/* Collapsible Helper Setup Drawer */}
         {showSetup && (
           <div
-            className="mt-4 space-y-3 rounded-2xl border p-4 text-xs"
+            className="mt-4 space-y-4 rounded-2xl border p-4 text-xs"
             style={{
               background: 'var(--bg-subtle)',
               borderColor: 'var(--border-color)',
             }}
           >
             <div className="font-bold text-sm">{t.urlHelperSetupTitle}</div>
-            <p className="leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-              {t.urlHelperSetupDesc}
-            </p>
 
-            <div className="space-y-2">
-              <div className="font-semibold">{t.urlStep1}</div>
-              <div className="flex flex-wrap gap-2">
+            <div className="grid gap-4 md:grid-cols-2">
+              {/* Option A: Free Cloud Server (works from any computer) */}
+              <div
+                className="space-y-2 rounded-xl border p-3.5"
+                style={{
+                  background: 'var(--bg-card)',
+                  borderColor: 'var(--border-color)',
+                }}
+              >
+                <div className="font-bold" style={{ color: 'var(--accent)' }}>
+                  {t.urlCloudDeployTitle}
+                </div>
+                <p className="leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  {t.urlCloudDeployDesc}
+                </p>
                 <a
-                  href="./companion/start-helper.bat"
-                  download="start-helper.bat"
+                  href="https://render.com/deploy?repo=https://github.com/kobihemed/Format-factory"
+                  target="_blank"
+                  rel="noreferrer"
                   className="ff-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold no-underline"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  {t.urlDownloadBat}
-                </a>
-                <a
-                  href="./companion/ff_companion.py"
-                  download="ff_companion.py"
-                  className="ff-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold no-underline"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  {t.urlDownloadPy}
+                  <Globe className="h-3.5 w-3.5" />
+                  {t.urlCloudDeployBtn}
                 </a>
               </div>
-              <div style={{ color: 'var(--text-muted)' }}>{t.urlStep2}</div>
-              <div style={{ color: 'var(--text-muted)' }}>{t.urlStep3}</div>
+
+              {/* Option B: Local PC Helper */}
+              <div
+                className="space-y-2 rounded-xl border p-3.5"
+                style={{
+                  background: 'var(--bg-card)',
+                  borderColor: 'var(--border-color)',
+                }}
+              >
+                <div className="font-bold">{t.urlLocalOptionTitle}</div>
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href="./companion/start-helper.bat"
+                    download="start-helper.bat"
+                    className="ff-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold no-underline"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {t.urlDownloadBat}
+                  </a>
+                  <a
+                    href="./companion/ff_companion.py"
+                    download="ff_companion.py"
+                    className="ff-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold no-underline"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {t.urlDownloadPy}
+                  </a>
+                </div>
+                <div style={{ color: 'var(--text-muted)' }}>{t.urlStep2}</div>
+              </div>
             </div>
 
             <div
-              className="border-t pt-3"
+              className="grid gap-3 border-t pt-3 md:grid-cols-12"
               style={{ borderColor: 'var(--border-color)' }}
             >
-              <label
-                className="mb-1 block text-[11px] font-bold"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {t.urlEndpointLabel}
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={endpoint}
-                  onChange={(e) => setEndpoint(e.target.value)}
-                  className="ff-input flex-1 px-3 py-1.5 font-mono text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={() => refreshHelper(endpoint)}
-                  className="ff-btn-secondary rounded-xl px-3 py-1.5 text-xs font-bold cursor-pointer"
+              <div className="md:col-span-7">
+                <label
+                  className="mb-1 block text-[11px] font-bold"
+                  style={{ color: 'var(--text-muted)' }}
                 >
-                  {t.urlCheckAgain}
-                </button>
+                  {t.urlEndpointLabel}
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={endpoint}
+                    onChange={(e) => setEndpoint(e.target.value)}
+                    className="ff-input flex-1 px-3 py-1.5 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => refreshHelper(endpoint)}
+                    className="ff-btn-secondary rounded-xl px-3 py-1.5 text-xs font-bold cursor-pointer"
+                  >
+                    {t.urlCheckAgain}
+                  </button>
+                </div>
               </div>
+
+              <div className="md:col-span-5">
+                <label
+                  className="mb-1 block text-[11px] font-bold"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t.urlApiKeyLabel}
+                </label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={t.urlApiKeyPlaceholder}
+                  className="ff-input w-full px-3 py-1.5 font-mono text-xs"
+                />
+              </div>
+
               {helper.online && (
                 <div
-                  className="mt-1.5 text-[11px] font-semibold"
+                  className="md:col-span-12 text-[11px] font-semibold"
                   style={{ color: 'var(--success)' }}
                 >
                   yt-dlp: {helper.ytdlp || 'missing'} • FFmpeg:{' '}
-                  {helper.ffmpeg ? 'OK' : 'missing'} • v{helper.version}
+                  {helper.ffmpeg ? 'OK' : 'missing'} •{' '}
+                  {helper.remote ? 'Cloud Mode' : 'Local Mode'} • v{helper.version}
                 </div>
               )}
             </div>
@@ -736,7 +835,7 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
               {t.urlSavePathLabel}
             </label>
 
-            {helper.online ? (
+            {isLocalHelper ? (
               <div className="flex gap-2">
                 <input
                   type="text"
@@ -1047,9 +1146,9 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
                               {t.download}
                             </button>
                           )}
-                          {item.helperJobId && (
+                          {item.helperJobId && !item.blobUrl && (
                             <a
-                              href={getHelperFileUrl(endpoint, item.helperJobId)}
+                              href={getHelperFileUrl(endpoint, item.helperJobId, apiKey)}
                               download
                               className="ff-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold no-underline"
                             >

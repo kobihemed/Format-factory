@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """
-Format Factory Web Studio — Local Companion Helper
-Bridges the GitHub Pages web UI with local yt-dlp + FFmpeg for downloading
-audio or video from YouTube and 1,000+ supported sites directly to any folder.
+Format Factory Web Studio — Download Helper (Local + Cloud Ready)
+Bridges the GitHub Pages web UI with yt-dlp + FFmpeg for downloading
+audio or video from YouTube and 1,000+ supported sites.
 
-Binds strictly to 127.0.0.1 (local machine only).
+- Locally: binds to 127.0.0.1:8787 and saves directly to any chosen Windows folder.
+- In Cloud (when PORT env var is set): binds to 0.0.0.0:$PORT, streams files
+  back to any user's browser, supports optional FF_API_KEY protection, and
+  automatically cleans up temporary files after 30 minutes.
 """
 
+import base64
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -20,15 +25,33 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-HOST = "127.0.0.1"
-PORT = int(os.environ.get("FF_HELPER_PORT", "8787"))
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+IS_CLOUD = bool(os.environ.get("PORT")) or os.environ.get("FF_CLOUD_MODE") == "1"
+HOST = os.environ.get("FF_HELPER_HOST") or ("0.0.0.0" if IS_CLOUD else "127.0.0.1")
+PORT = int(os.environ.get("PORT") or os.environ.get("FF_HELPER_PORT") or "8787")
+API_KEY = (os.environ.get("FF_API_KEY") or "").strip()
 
-DEFAULT_DOWNLOAD_DIR = str(Path.home() / "Downloads" / "FormatFactory")
+DEFAULT_DOWNLOAD_DIR = (
+    os.path.join(tempfile.gettempdir(), "ff_cloud_downloads")
+    if IS_CLOUD
+    else str(Path.home() / "Downloads" / "FormatFactory")
+)
+
+COOKIES_FILE: str | None = None
+_cookies_b64 = (os.environ.get("YT_COOKIES_B64") or "").strip()
+if _cookies_b64:
+    try:
+        _cpath = os.path.join(tempfile.gettempdir(), "ff_yt_cookies.txt")
+        with open(_cpath, "wb") as _cf:
+            _cf.write(base64.b64decode(_cookies_b64))
+        COOKIES_FILE = _cpath
+    except Exception:
+        COOKIES_FILE = None
 
 JOBS_LOCK = threading.Lock()
 JOBS: dict[str, dict] = {}
 PROCS: dict[str, subprocess.Popen] = {}
+JOB_TTL_SECONDS = 30 * 60
 
 
 def get_ytdlp_cmd() -> list[str] | None:
@@ -68,6 +91,23 @@ def update_job(job_id: str, **fields):
             JOBS[job_id].update(fields)
 
 
+def cleanup_loop():
+    """Remove old cloud job files periodically to keep disk usage tiny."""
+    while True:
+        time.sleep(300)
+        now = time.time()
+        expired: list[tuple[str, str]] = []
+        with JOBS_LOCK:
+            for jid, job in list(JOBS.items()):
+                if job.get("status") in ("done", "error", "cancelled"):
+                    if now - float(job.get("createdAt", now)) > JOB_TTL_SECONDS:
+                        expired.append((jid, job.get("jobDir", "")))
+                        JOBS.pop(jid, None)
+        for _, jdir in expired:
+            if jdir and IS_CLOUD and os.path.isdir(jdir):
+                shutil.rmtree(jdir, ignore_errors=True)
+
+
 def run_download_job(job_id: str, payload: dict):
     cmd_base = get_ytdlp_cmd()
     if not cmd_base:
@@ -85,7 +125,13 @@ def run_download_job(job_id: str, payload: dict):
     video_quality = str(payload.get("videoQuality", "1080"))
     video_format = payload.get("videoFormat", "mp4")
     allow_playlist = bool(payload.get("allowPlaylist", False))
-    save_dir = (payload.get("saveDir") or "").strip() or DEFAULT_DOWNLOAD_DIR
+
+    if IS_CLOUD:
+        save_dir = os.path.join(DEFAULT_DOWNLOAD_DIR, job_id)
+    else:
+        save_dir = (payload.get("saveDir") or "").strip() or DEFAULT_DOWNLOAD_DIR
+
+    update_job(job_id, jobDir=save_dir)
 
     try:
         os.makedirs(save_dir, exist_ok=True)
@@ -110,6 +156,9 @@ def run_download_job(job_id: str, payload: dict):
         "-o",
         "%(title).120s [%(id)s].%(ext)s",
     ]
+
+    if COOKIES_FILE and os.path.isfile(COOKIES_FILE):
+        args += ["--cookies", COOKIES_FILE]
 
     if not allow_playlist:
         args.append("--no-playlist")
@@ -231,7 +280,8 @@ def run_download_job(job_id: str, payload: dict):
             progress=100,
             speed="",
             eta="",
-            savedPath=saved_path or save_dir,
+            savedPath="" if IS_CLOUD else (saved_path or save_dir),
+            _internalPath=saved_path or "",
             fileName=file_name,
             fileSize=file_size,
         )
@@ -242,6 +292,8 @@ def run_download_job(job_id: str, payload: dict):
 
 
 def pick_folder_native(initial_dir: str) -> str | None:
+    if IS_CLOUD:
+        return None
     try:
         import tkinter as tk
         from tkinter import filedialog
@@ -265,7 +317,6 @@ def pick_folder_native(initial_dir: str) -> str | None:
 
 class CompanionHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args):
-        # Clean concise terminal logs
         sys.stdout.write(f"[helper] {self.command} {self.path}\n")
         sys.stdout.flush()
 
@@ -274,9 +325,18 @@ class CompanionHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        # Required by Chrome Private Network Access (HTTPS GitHub Pages -> 127.0.0.1)
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
         self.send_header("Access-Control-Allow-Private-Network", "true")
+
+    def _check_auth(self, parsed_query: str) -> bool:
+        if not API_KEY:
+            return True
+        hdr = (self.headers.get("X-API-Key") or "").strip()
+        if hdr == API_KEY:
+            return True
+        qs = urllib.parse.parse_qs(parsed_query)
+        qkey = (qs.get("key", [""])[0] or "").strip()
+        return qkey == API_KEY
 
     def _send_json(self, code: int, obj: dict):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -303,24 +363,35 @@ class CompanionHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
-        if path == "/health":
+        if path in ("/", "/health"):
             self._send_json(
                 200,
                 {
                     "ok": True,
+                    "service": "Format Factory Web Helper",
                     "version": VERSION,
+                    "remote": IS_CLOUD,
+                    "authRequired": bool(API_KEY),
                     "ytdlp": get_ytdlp_version(),
                     "ffmpeg": shutil.which("ffmpeg") is not None,
-                    "defaultDir": DEFAULT_DOWNLOAD_DIR,
+                    "defaultDir": "" if IS_CLOUD else DEFAULT_DOWNLOAD_DIR,
                 },
             )
+            return
+
+        if not self._check_auth(parsed.query):
+            self._send_json(401, {"error": "Invalid or missing API key"})
             return
 
         if path.startswith("/status/"):
             job_id = path.split("/status/", 1)[1]
             with JOBS_LOCK:
                 job = JOBS.get(job_id)
-                snapshot = dict(job) if job else None
+                snapshot = (
+                    {k: v for k, v in job.items() if not k.startswith("_") and k != "jobDir"}
+                    if job
+                    else None
+                )
             if not snapshot:
                 self._send_json(404, {"error": "Job not found"})
                 return
@@ -331,7 +402,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
             job_id = path.split("/file/", 1)[1]
             with JOBS_LOCK:
                 job = JOBS.get(job_id)
-                fp = job.get("savedPath") if job else None
+                fp = (job.get("_internalPath") or job.get("savedPath")) if job else None
             if not fp or not os.path.isfile(fp):
                 self._send_json(404, {"error": "File not found"})
                 return
@@ -357,6 +428,10 @@ class CompanionHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
+        if not self._check_auth(parsed.query):
+            self._send_json(401, {"error": "Invalid or missing API key"})
+            return
+
         if path == "/pick-folder":
             data = self._read_json()
             chosen = pick_folder_native(data.get("initialDir") or DEFAULT_DOWNLOAD_DIR)
@@ -381,6 +456,8 @@ class CompanionHandler(BaseHTTPRequestHandler):
                 "title": "",
                 "fileName": "",
                 "savedPath": "",
+                "_internalPath": "",
+                "jobDir": "",
                 "fileSize": 0,
                 "error": None,
                 "createdAt": time.time(),
@@ -414,16 +491,20 @@ class CompanionHandler(BaseHTTPRequestHandler):
 
 def main():
     os.makedirs(DEFAULT_DOWNLOAD_DIR, exist_ok=True)
+    if IS_CLOUD:
+        threading.Thread(target=cleanup_loop, daemon=True).start()
+
     server = ThreadingHTTPServer((HOST, PORT), CompanionHandler)
     ytdlp_ver = get_ytdlp_version() or "NOT INSTALLED"
     ffmpeg_ok = "OK" if shutil.which("ffmpeg") else "MISSING"
+    mode_label = "CLOUD" if IS_CLOUD else "LOCAL"
     print("=" * 60)
-    print(f"  Format Factory Web — Local Download Helper v{VERSION}")
+    print(f"  Format Factory Web — Download Helper v{VERSION} ({mode_label})")
     print(f"  Listening on: http://{HOST}:{PORT}")
     print(f"  yt-dlp:       {ytdlp_ver}")
     print(f"  FFmpeg:       {ffmpeg_ok}")
-    print(f"  Default dir:  {DEFAULT_DOWNLOAD_DIR}")
-    print("  Keep this window open while downloading from YouTube/URLs.")
+    print(f"  Auth Key:     {'ENABLED' if API_KEY else 'OPEN'}")
+    print(f"  Download dir: {DEFAULT_DOWNLOAD_DIR}")
     print("=" * 60)
     sys.stdout.flush()
     try:
