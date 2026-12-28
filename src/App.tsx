@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Combine, RefreshCw, Scissors } from 'lucide-react';
+import { Combine, Globe, RefreshCw, Scissors } from 'lucide-react';
 import { Lang, translations } from './i18n/translations';
 import { SkinId } from './themes/skins';
 import { EngineStatus, ffmpegEngine } from './engine/ffmpegClient';
@@ -7,8 +7,9 @@ import { Header } from './components/Header';
 import { ConverterTab } from './components/ConverterTab';
 import { CutterTab } from './components/CutterTab';
 import { JoinerTab } from './components/JoinerTab';
+import { UrlDownloaderTab } from './components/UrlDownloaderTab';
 
-type TabId = 'converter' | 'cutter' | 'joiner';
+type TabId = 'converter' | 'cutter' | 'joiner' | 'url';
 
 export function App() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -49,6 +50,7 @@ export function App() {
     { id: 'converter', label: t.tabConverter, icon: RefreshCw },
     { id: 'cutter', label: t.tabCutter, icon: Scissors },
     { id: 'joiner', label: t.tabJoiner, icon: Combine },
+    { id: 'url', label: t.tabUrl, icon: Globe },
   ];
 
   return (
@@ -69,7 +71,7 @@ export function App() {
           </p>
 
           <nav
-            className="ff-card inline-flex rounded-2xl p-1.5"
+            className="ff-card inline-flex flex-wrap rounded-2xl p-1.5"
             aria-label="Tools"
           >
             {tabs.map((tab) => {
@@ -103,6 +105,9 @@ export function App() {
         </div>
         <div className={activeTab === 'joiner' ? 'block' : 'hidden'}>
           <JoinerTab lang={lang} />
+        </div>
+        <div className={activeTab === 'url' ? 'block' : 'hidden'}>
+          <UrlDownloaderTab lang={lang} />
         </div>
       </main>
 

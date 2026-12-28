@@ -1,1 +1,0 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/components/convertertab.tsx","./src/components/cuttertab.tsx","./src/components/header.tsx","./src/components/joinertab.tsx","./src/engine/ffmpegclient.ts","./src/engine/formats.ts","./src/engine/waveform.ts","./src/engine/zipexporter.ts","./src/i18n/translations.ts","./src/themes/skins.ts"],"version":"5.9.3"}

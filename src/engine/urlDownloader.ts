@@ -1,0 +1,347 @@
+import { AudioFormatId, getFileExtension } from './formats';
+import { ffmpegEngine } from './ffmpegClient';
+
+export type DownloadMediaMode = 'audio' | 'video';
+export type VideoQualityOption = 'best' | '1080' | '720' | '480';
+export type VideoFormatOption = 'mp4' | 'mkv' | 'webm';
+
+export interface HelperHealth {
+  online: boolean;
+  version?: string;
+  ytdlp?: string | null;
+  ffmpeg?: boolean;
+  defaultDir?: string;
+}
+
+export interface HelperJobSnapshot {
+  id: string;
+  url: string;
+  status: 'queued' | 'downloading' | 'processing' | 'done' | 'error' | 'cancelled';
+  progress: number;
+  speed: string;
+  eta: string;
+  title: string;
+  fileName: string;
+  savedPath: string;
+  fileSize: number;
+  error: string | null;
+}
+
+export interface DirectoryHandleLike {
+  name: string;
+  getFileHandle(
+    name: string,
+    options?: { create?: boolean },
+  ): Promise<{
+    createWritable(): Promise<{
+      write(data: Blob): Promise<void>;
+      close(): Promise<void>;
+    }>;
+  }>;
+}
+
+export function isDirectoryPickerSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    'showDirectoryPicker' in window &&
+    typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker ===
+      'function'
+  );
+}
+
+export async function pickBrowserDirectory(): Promise<DirectoryHandleLike | null> {
+  if (!isDirectoryPickerSupported()) return null;
+  try {
+    const picker = (
+      window as unknown as {
+        showDirectoryPicker: (opts?: { mode?: string }) => Promise<DirectoryHandleLike>;
+      }
+    ).showDirectoryPicker;
+    return await picker({ mode: 'readwrite' });
+  } catch {
+    return null;
+  }
+}
+
+export async function saveBlobToDirectory(
+  dir: DirectoryHandleLike,
+  fileName: string,
+  blob: Blob,
+): Promise<string> {
+  const safeName = fileName.replace(/[\\/:*?"<>|]/g, '_').trim() || 'download.bin';
+  const fileHandle = await dir.getFileHandle(safeName, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(blob);
+  await writable.close();
+  return `${dir.name}/${safeName}`;
+}
+
+export function normalizeBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, '');
+}
+
+export async function checkHelperHealth(baseUrl: string): Promise<HelperHealth> {
+  const clean = normalizeBaseUrl(baseUrl);
+  if (!clean) return { online: false };
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 2500);
+  try {
+    const res = await fetch(`${clean}/health`, {
+      method: 'GET',
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return { online: false };
+    const data = await res.json();
+    return {
+      online: Boolean(data?.ok),
+      version: data?.version,
+      ytdlp: data?.ytdlp ?? null,
+      ffmpeg: Boolean(data?.ffmpeg),
+      defaultDir: data?.defaultDir ?? '',
+    };
+  } catch {
+    return { online: false };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function pickHelperFolder(
+  baseUrl: string,
+  initialDir: string,
+): Promise<string | null> {
+  const clean = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${clean}/pick-folder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ initialDir }),
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  return data?.path || null;
+}
+
+export interface HelperDownloadRequest {
+  url: string;
+  mode: DownloadMediaMode;
+  audioFormat: AudioFormatId;
+  audioQuality: string;
+  videoQuality: VideoQualityOption;
+  videoFormat: VideoFormatOption;
+  saveDir: string;
+  allowPlaylist: boolean;
+}
+
+export async function startHelperDownload(
+  baseUrl: string,
+  req: HelperDownloadRequest,
+): Promise<string> {
+  const clean = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${clean}/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  if (!data?.jobId) throw new Error('Helper did not return jobId');
+  return data.jobId as string;
+}
+
+export async function pollHelperJob(
+  baseUrl: string,
+  jobId: string,
+): Promise<HelperJobSnapshot> {
+  const clean = normalizeBaseUrl(baseUrl);
+  const res = await fetch(`${clean}/status/${encodeURIComponent(jobId)}`);
+  if (!res.ok) throw new Error(`Status check failed (${res.status})`);
+  return (await res.json()) as HelperJobSnapshot;
+}
+
+export async function cancelHelperJob(baseUrl: string, jobId: string): Promise<void> {
+  const clean = normalizeBaseUrl(baseUrl);
+  await fetch(`${clean}/cancel/${encodeURIComponent(jobId)}`, {
+    method: 'POST',
+  }).catch(() => {});
+}
+
+export function getHelperFileUrl(baseUrl: string, jobId: string): string {
+  return `${normalizeBaseUrl(baseUrl)}/file/${encodeURIComponent(jobId)}`;
+}
+
+const DIRECT_MEDIA_EXTS = new Set([
+  'mp3',
+  'wav',
+  'm4a',
+  'aac',
+  'flac',
+  'ogg',
+  'opus',
+  'wma',
+  'aiff',
+  'mp4',
+  'webm',
+  'mkv',
+  'mov',
+  'avi',
+  'ogv',
+]);
+
+export function parseBatchUrls(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const seen = new Set<string>();
+  const valid: string[] = [];
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const href = parsed.href;
+        if (!seen.has(href)) {
+          seen.add(href);
+          valid.push(href);
+        }
+      }
+    } catch {
+      // ignore invalid lines
+    }
+  }
+  return valid;
+}
+
+export function detectPlatform(urlStr: string): {
+  label: string;
+  color: string;
+  isDirectMedia: boolean;
+} {
+  try {
+    const u = new URL(urlStr);
+    const host = u.hostname.toLowerCase();
+    const ext = getFileExtension(u.pathname);
+
+    if (host.includes('youtube.com') || host.includes('youtu.be')) {
+      return { label: 'YouTube', color: '#dc2626', isDirectMedia: false };
+    }
+    if (host.includes('tiktok.com')) {
+      return { label: 'TikTok', color: '#0f172a', isDirectMedia: false };
+    }
+    if (host.includes('instagram.com')) {
+      return { label: 'Instagram', color: '#db2777', isDirectMedia: false };
+    }
+    if (host.includes('vimeo.com')) {
+      return { label: 'Vimeo', color: '#0284c7', isDirectMedia: false };
+    }
+    if (host.includes('soundcloud.com')) {
+      return { label: 'SoundCloud', color: '#ea580c', isDirectMedia: false };
+    }
+    if (host.includes('twitter.com') || host.includes('x.com')) {
+      return { label: 'X / Twitter', color: '#334155', isDirectMedia: false };
+    }
+    if (host.includes('facebook.com') || host.includes('fb.watch')) {
+      return { label: 'Facebook', color: '#2563eb', isDirectMedia: false };
+    }
+    if (host.includes('twitch.tv')) {
+      return { label: 'Twitch', color: '#7c3aed', isDirectMedia: false };
+    }
+    if (DIRECT_MEDIA_EXTS.has(ext)) {
+      return {
+        label: `Direct ${ext.toUpperCase()}`,
+        color: '#059669',
+        isDirectMedia: true,
+      };
+    }
+    return { label: host.replace(/^www\./, ''), color: '#4f46e5', isDirectMedia: false };
+  } catch {
+    return { label: 'URL', color: '#64748b', isDirectMedia: false };
+  }
+}
+
+export async function downloadDirectUrlInBrowser(
+  urlStr: string,
+  mode: DownloadMediaMode,
+  audioFormat: AudioFormatId,
+  audioBitrate: string,
+  signal: AbortSignal,
+  onProgress: (pct: number, stage: 'downloading' | 'processing') => void,
+): Promise<{ blob: Blob; url: string; fileName: string; size: number }> {
+  const res = await fetch(urlStr, { signal });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} (${res.statusText})`);
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('text/html')) {
+    throw new Error('NEEDS_HELPER');
+  }
+
+  const total = Number(res.headers.get('content-length') || '0');
+  let rawBlob: Blob;
+
+  if (res.body && total > 0) {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.length;
+        const pct = Math.min(90, Math.round((received / total) * (mode === 'audio' ? 60 : 95)));
+        onProgress(pct, 'downloading');
+      }
+    }
+    const merged = new Uint8Array(received);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.length;
+    }
+    rawBlob = new Blob([merged.buffer], { type: contentType || 'application/octet-stream' });
+  } else {
+    onProgress(35, 'downloading');
+    rawBlob = await res.blob();
+    onProgress(mode === 'audio' ? 60 : 95, 'downloading');
+  }
+
+  const u = new URL(urlStr);
+  const pathSeg = decodeURIComponent(u.pathname.split('/').pop() || 'media');
+  const cleanBase = pathSeg.replace(/[\\/:*?"<>|]/g, '_') || 'media';
+  const ext = getFileExtension(cleanBase);
+
+  // If audio mode requested and source isn't already the requested audio format, transcode via FFmpeg WASM
+  if (mode === 'audio' && ext !== audioFormat) {
+    onProgress(65, 'processing');
+    const tempFile = new File([rawBlob], ext ? cleanBase : `${cleanBase}.mp4`, {
+      type: rawBlob.type || 'video/mp4',
+    });
+    const converted = await ffmpegEngine.convertAudio(
+      tempFile,
+      {
+        format: audioFormat,
+        bitrate: audioBitrate,
+        sampleRate: 'original',
+        channels: 'original',
+        volume: 100,
+        normalize: false,
+      },
+      (p) => onProgress(65 + Math.round(p * 0.34), 'processing'),
+    );
+    return converted;
+  }
+
+  const finalName = ext ? cleanBase : `${cleanBase}.${mode === 'audio' ? audioFormat : 'mp4'}`;
+  const objUrl = URL.createObjectURL(rawBlob);
+  onProgress(100, 'downloading');
+  return {
+    blob: rawBlob,
+    url: objUrl,
+    fileName: finalName,
+    size: rawBlob.size,
+  };
+}

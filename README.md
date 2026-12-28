@@ -9,6 +9,7 @@
 - **Batch Queue + ZIP Download:** Convert multiple files sequentially with per-file progress, inline playback preview, single download, or one-click **Download All as ZIP**.
 - **Audio Cutter / Ringtone Maker:** Interactive Canvas waveform trimmer, start/end handles, selection preview, Fade In / Fade Out, and quick presets.
 - **Audio Joiner / Merger:** Drag-and-drop reordering, seamless join, silence gap, or smooth crossfade — automatically normalizes mixed formats and sample rates.
+- **URL / YouTube Batch Downloader:** Paste multiple video/audio URLs (one per line) for concurrent downloading of Audio or Video, with direct folder selection (`showDirectoryPicker` in Chrome/Edge or native Windows folder picker via the included local `yt-dlp` companion helper in `companion/`).
 - **Bilingual RTL/LTR:** Instant Hebrew (`עברית`) ↔ English (`EN`) toggle.
 - **5 Built-in Skins:** Modern Daylight, Warm Studio, Mint Breeze, Classic Factory, and Balanced Dusk.
 - **100% Client-Side Privacy:** Powered by single-threaded `@ffmpeg/core` (compatible with GitHub Pages without COOP/COEP headers).
