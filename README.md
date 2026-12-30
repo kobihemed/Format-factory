@@ -6,6 +6,7 @@
 
 ## Features
 - **Audio Converter & Video-to-Audio Extractor:** Convert between `MP3`, `WAV`, `M4A (AAC)`, `FLAC`, `OGG`, `OPUS`, `AIFF`, `AC3`, `WMA`, and extract audio directly from `MP4`, `MKV`, `WEBM`, `MOV`, `AVI`.
+- **Image & Apple HEIC/HEIF Converter:** 100% client-side decoding of iPhone/iPad/Mac `.HEIC` / `.HEIF` photos (via `heic-to` WASM) and all standard image formats into `JPG`, `PNG`, `WEBP`, `AVIF`, `BMP`, and `ICO` — with batch thumbnails, resize, rotate/flip, ZIP download, and direct folder saving.
 - **Batch Queue + ZIP Download:** Convert multiple files sequentially with per-file progress, inline playback preview, single download, or one-click **Download All as ZIP**.
 - **Audio Cutter / Ringtone Maker:** Interactive Canvas waveform trimmer, start/end handles, selection preview, Fade In / Fade Out, and quick presets.
 - **Audio Joiner / Merger:** Drag-and-drop reordering, seamless join, silence gap, or smooth crossfade — automatically normalizes mixed formats and sample rates.

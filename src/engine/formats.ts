@@ -18,7 +18,6 @@ export interface AudioFormatSpec {
   mime: string;
   codec: string;
   lossless: boolean;
-  browserPlayable: boolean;
   defaultBitrate: string;
   category: 'popular' | 'lossless' | 'extra';
   accentColor: string;
@@ -34,7 +33,6 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/mpeg',
     codec: 'libmp3lame',
     lossless: false,
-    browserPlayable: true,
     defaultBitrate: '192k',
     category: 'popular',
     accentColor: '#ef4444',
@@ -48,7 +46,6 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/wav',
     codec: 'pcm_s16le',
     lossless: true,
-    browserPlayable: true,
     defaultBitrate: '',
     category: 'lossless',
     accentColor: '#2563eb',
@@ -62,7 +59,6 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/mp4',
     codec: 'aac',
     lossless: false,
-    browserPlayable: true,
     defaultBitrate: '192k',
     category: 'popular',
     accentColor: '#8b5cf6',
@@ -76,7 +72,6 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/flac',
     codec: 'flac',
     lossless: true,
-    browserPlayable: true,
     defaultBitrate: '',
     category: 'lossless',
     accentColor: '#059669',
@@ -90,7 +85,6 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/ogg',
     codec: 'libvorbis',
     lossless: false,
-    browserPlayable: true,
     defaultBitrate: '192k',
     category: 'popular',
     accentColor: '#ea580c',
@@ -101,10 +95,9 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     id: 'opus',
     label: 'OPUS',
     ext: 'opus',
-    mime: 'audio/ogg; codecs=opus',
-    codec: 'opus',
+    mime: 'audio/opus',
+    codec: 'libopus',
     lossless: false,
-    browserPlayable: true,
     defaultBitrate: '128k',
     category: 'popular',
     accentColor: '#0891b2',
@@ -118,7 +111,6 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/aiff',
     codec: 'pcm_s16be',
     lossless: true,
-    browserPlayable: false,
     defaultBitrate: '',
     category: 'lossless',
     accentColor: '#4f46e5',
@@ -132,7 +124,6 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/ac3',
     codec: 'ac3',
     lossless: false,
-    browserPlayable: false,
     defaultBitrate: '256k',
     category: 'extra',
     accentColor: '#d97706',
@@ -146,7 +137,6 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/x-ms-wma',
     codec: 'wmav2',
     lossless: false,
-    browserPlayable: false,
     defaultBitrate: '192k',
     category: 'extra',
     accentColor: '#0284c7',

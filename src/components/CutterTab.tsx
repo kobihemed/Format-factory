@@ -61,12 +61,6 @@ export function CutterTab({ lang }: CutterTabProps) {
   const [result, setResult] = useState<ConversionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const [redrawTick, setRedrawTick] = useState(0);
-
-  const sourceUrlRef = useRef<string | null>(null);
-  const resultUrlRef = useRef<string | null>(null);
-  sourceUrlRef.current = sourceUrl;
-  resultUrlRef.current = result?.url ?? null;
 
   const stopPlayback = useCallback(() => {
     if (audioRef.current) {
@@ -79,40 +73,20 @@ export function CutterTab({ lang }: CutterTabProps) {
     setIsPlaying(false);
   }, []);
 
-  // Only revoke active object URLs when the tab actually unmounts
   useEffect(() => {
     return () => {
       stopPlayback();
-      if (sourceUrlRef.current) URL.revokeObjectURL(sourceUrlRef.current);
-      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
+      if (sourceUrl) URL.revokeObjectURL(sourceUrl);
+      if (result?.url) URL.revokeObjectURL(result.url);
     };
-  }, [stopPlayback]);
-
-  // Redraw waveform when window resizes or theme skin changes
-  useEffect(() => {
-    const onResize = () => setRedrawTick((v) => v + 1);
-    window.addEventListener('resize', onResize);
-    const observer = new MutationObserver(() => setRedrawTick((v) => v + 1));
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-theme'],
-    });
-    return () => {
-      window.removeEventListener('resize', onResize);
-      observer.disconnect();
-    };
-  }, []);
+  }, [stopPlayback, sourceUrl, result]);
 
   const loadFile = async (nextFile: File) => {
     stopPlayback();
-    if (audioRef.current) {
-      audioRef.current.removeAttribute('src');
-      audioRef.current = null;
-    }
     if (sourceUrl) URL.revokeObjectURL(sourceUrl);
     if (result?.url) URL.revokeObjectURL(result.url);
 
-    let url = URL.createObjectURL(nextFile);
+    const url = URL.createObjectURL(nextFile);
     setFile(nextFile);
     setSourceUrl(url);
     setResult(null);
@@ -120,28 +94,8 @@ export function CutterTab({ lang }: CutterTabProps) {
     setPeaks(null);
     setDecoding(true);
 
-    let wave = await extractWaveform(nextFile, 160);
+    const wave = await extractWaveform(nextFile, 160);
     let dur = wave?.duration ?? 0;
-
-    // If native Web Audio decoding failed (e.g. WMA, AC3, MKV), generate a browser-playable preview via FFmpeg WASM
-    if (!wave && nextFile.size <= 150 * 1024 * 1024) {
-      try {
-        const previewUrl = await ffmpegEngine.createPreviewUrl(nextFile, nextFile.name);
-        const previewBlob = await fetch(previewUrl).then((r) => r.blob());
-        const previewFile = new File([previewBlob], 'preview.mp3', { type: 'audio/mpeg' });
-        const fallbackWave = await extractWaveform(previewFile, 160);
-        URL.revokeObjectURL(url);
-        url = previewUrl;
-        setSourceUrl(previewUrl);
-        if (fallbackWave) {
-          wave = fallbackWave;
-          dur = fallbackWave.duration;
-        }
-      } catch {
-        // Keep original URL and fall back to sliders
-      }
-    }
-
     if (!dur) {
       const probed = await probeMediaDuration(nextFile);
       dur = probed ?? 60;
@@ -212,7 +166,7 @@ export function CutterTab({ lang }: CutterTabProps) {
       ctx.lineTo(px, h);
       ctx.stroke();
     }
-  }, [peaks, duration, startTime, endTime, playhead, redrawTick]);
+  }, [peaks, duration, startTime, endTime, playhead]);
 
   const updateStart = (val: number) => {
     const clamped = Math.max(0, Math.min(val, Math.max(0, endTime - 0.2)));
@@ -275,7 +229,7 @@ export function CutterTab({ lang }: CutterTabProps) {
     dragModeRef.current = null;
   };
 
-  const togglePlaySelection = async () => {
+  const togglePlaySelection = () => {
     if (!sourceUrl) return;
     if (isPlaying) {
       stopPlayback();
@@ -288,16 +242,9 @@ export function CutterTab({ lang }: CutterTabProps) {
 
     const audio = audioRef.current;
     const startAt = playhead >= startTime && playhead < endTime - 0.1 ? playhead : startTime;
-    try {
-      audio.currentTime = startAt;
-      await audio.play();
-      setIsPlaying(true);
-      setError(null);
-    } catch {
-      stopPlayback();
-      setError(t.previewFailed);
-      return;
-    }
+    audio.currentTime = startAt;
+    audio.play().catch(() => {});
+    setIsPlaying(true);
 
     const tick = () => {
       if (!audioRef.current) return;

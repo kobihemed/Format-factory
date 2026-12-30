@@ -12,8 +12,6 @@ export interface HelperHealth {
   version?: string;
   ytdlp?: string | null;
   ffmpeg?: boolean;
-  jsRuntime?: string | null;
-  cookiesConfigured?: boolean;
   defaultDir?: string;
 }
 
@@ -93,30 +91,11 @@ export function isLocalEndpoint(urlStr: string): boolean {
   }
 }
 
-function isAsciiHeaderSafe(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code > 0x7e) return false;
-  }
-  return true;
-}
-
 function authHeaders(apiKey?: string, includeJson = false): Record<string, string> {
   const h: Record<string, string> = {};
   if (includeJson) h['Content-Type'] = 'application/json';
-  const trimmed = apiKey?.trim();
-  // HTTP headers only support ASCII/ISO-8859-1; Unicode/Hebrew keys are sent safely via ?key=
-  if (trimmed && isAsciiHeaderSafe(trimmed)) {
-    h['X-API-Key'] = trimmed;
-  }
+  if (apiKey?.trim()) h['X-API-Key'] = apiKey.trim();
   return h;
-}
-
-function withAuthQuery(url: string, apiKey?: string): string {
-  const trimmed = apiKey?.trim();
-  if (!trimmed) return url;
-  const sep = url.includes('?') ? '&' : '?';
-  return `${url}${sep}key=${encodeURIComponent(trimmed)}`;
 }
 
 export const DEFAULT_CLOUD_ENDPOINT = 'https://format-factory-helper.onrender.com';
@@ -126,7 +105,7 @@ export async function checkHelperHealth(baseUrl: string): Promise<HelperHealth> 
   const clean = normalizeBaseUrl(baseUrl);
   if (!clean) return { online: false };
   const ctrl = new AbortController();
-  const timeoutMs = isLocalEndpoint(clean) ? 2500 : 65000;
+  const timeoutMs = isLocalEndpoint(clean) ? 2500 : 45000;
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(`${clean}/health`, {
@@ -142,8 +121,6 @@ export async function checkHelperHealth(baseUrl: string): Promise<HelperHealth> 
       version: data?.version,
       ytdlp: data?.ytdlp ?? null,
       ffmpeg: Boolean(data?.ffmpeg),
-      jsRuntime: data?.jsRuntime ?? null,
-      cookiesConfigured: Boolean(data?.cookiesConfigured),
       defaultDir: data?.defaultDir ?? '',
     };
   } catch {
@@ -159,7 +136,7 @@ export async function pickHelperFolder(
   apiKey?: string,
 ): Promise<string | null> {
   const clean = normalizeBaseUrl(baseUrl);
-  const res = await fetch(withAuthQuery(`${clean}/pick-folder`, apiKey), {
+  const res = await fetch(`${clean}/pick-folder`, {
     method: 'POST',
     headers: authHeaders(apiKey, true),
     body: JSON.stringify({ initialDir }),
@@ -186,7 +163,7 @@ export async function startHelperDownload(
   apiKey?: string,
 ): Promise<string> {
   const clean = normalizeBaseUrl(baseUrl);
-  const res = await fetch(withAuthQuery(`${clean}/download`, apiKey), {
+  const res = await fetch(`${clean}/download`, {
     method: 'POST',
     headers: authHeaders(apiKey, true),
     body: JSON.stringify(req),
@@ -206,7 +183,7 @@ export async function pollHelperJob(
   apiKey?: string,
 ): Promise<HelperJobSnapshot> {
   const clean = normalizeBaseUrl(baseUrl);
-  const res = await fetch(withAuthQuery(`${clean}/status/${encodeURIComponent(jobId)}`, apiKey), {
+  const res = await fetch(`${clean}/status/${encodeURIComponent(jobId)}`, {
     headers: authHeaders(apiKey),
   });
   if (!res.ok) throw new Error(`Status check failed (${res.status})`);
@@ -219,7 +196,7 @@ export async function cancelHelperJob(
   apiKey?: string,
 ): Promise<void> {
   const clean = normalizeBaseUrl(baseUrl);
-  await fetch(withAuthQuery(`${clean}/cancel/${encodeURIComponent(jobId)}`, apiKey), {
+  await fetch(`${clean}/cancel/${encodeURIComponent(jobId)}`, {
     method: 'POST',
     headers: authHeaders(apiKey),
   }).catch(() => {});
@@ -291,7 +268,6 @@ export function detectPlatform(urlStr: string): {
   label: string;
   color: string;
   isDirectMedia: boolean;
-  requiresServer: boolean;
 } {
   try {
     const u = new URL(urlStr);
@@ -299,45 +275,39 @@ export function detectPlatform(urlStr: string): {
     const ext = getFileExtension(u.pathname);
 
     if (host.includes('youtube.com') || host.includes('youtu.be')) {
-      return { label: 'YouTube', color: '#dc2626', isDirectMedia: false, requiresServer: true };
+      return { label: 'YouTube', color: '#dc2626', isDirectMedia: false };
     }
     if (host.includes('tiktok.com')) {
-      return { label: 'TikTok', color: '#0f172a', isDirectMedia: false, requiresServer: true };
+      return { label: 'TikTok', color: '#0f172a', isDirectMedia: false };
     }
     if (host.includes('instagram.com')) {
-      return { label: 'Instagram', color: '#db2777', isDirectMedia: false, requiresServer: true };
+      return { label: 'Instagram', color: '#db2777', isDirectMedia: false };
     }
     if (host.includes('vimeo.com')) {
-      return { label: 'Vimeo', color: '#0284c7', isDirectMedia: false, requiresServer: true };
+      return { label: 'Vimeo', color: '#0284c7', isDirectMedia: false };
     }
     if (host.includes('soundcloud.com')) {
-      return { label: 'SoundCloud', color: '#ea580c', isDirectMedia: false, requiresServer: true };
+      return { label: 'SoundCloud', color: '#ea580c', isDirectMedia: false };
     }
     if (host.includes('twitter.com') || host.includes('x.com')) {
-      return { label: 'X / Twitter', color: '#334155', isDirectMedia: false, requiresServer: true };
+      return { label: 'X / Twitter', color: '#334155', isDirectMedia: false };
     }
     if (host.includes('facebook.com') || host.includes('fb.watch')) {
-      return { label: 'Facebook', color: '#2563eb', isDirectMedia: false, requiresServer: true };
+      return { label: 'Facebook', color: '#2563eb', isDirectMedia: false };
     }
     if (host.includes('twitch.tv')) {
-      return { label: 'Twitch', color: '#7c3aed', isDirectMedia: false, requiresServer: true };
+      return { label: 'Twitch', color: '#7c3aed', isDirectMedia: false };
     }
     if (DIRECT_MEDIA_EXTS.has(ext)) {
       return {
         label: `Direct ${ext.toUpperCase()}`,
         color: '#059669',
         isDirectMedia: true,
-        requiresServer: false,
       };
     }
-    return {
-      label: host.replace(/^www\./, ''),
-      color: '#4f46e5',
-      isDirectMedia: false,
-      requiresServer: false,
-    };
+    return { label: host.replace(/^www\./, ''), color: '#4f46e5', isDirectMedia: false };
   } catch {
-    return { label: 'URL', color: '#64748b', isDirectMedia: false, requiresServer: false };
+    return { label: 'URL', color: '#64748b', isDirectMedia: false };
   }
 }
 

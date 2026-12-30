@@ -4,12 +4,10 @@ Format Factory Web Studio — Download Helper (Local + Cloud Ready)
 Bridges the GitHub Pages web UI with yt-dlp + FFmpeg for downloading
 audio or video from YouTube and 1,000+ supported sites.
 
-- Locally: binds to 127.0.0.1:8787 and saves directly to any chosen folder.
+- Locally: binds to 127.0.0.1:8787 and saves directly to any chosen Windows folder.
 - In Cloud (when PORT env var is set): binds to 0.0.0.0:$PORT, streams files
-  (or zipped playlists) back to any user's browser, supports optional
-  FF_API_KEY protection + YT_COOKIES_B64 for YouTube cloud auth, uses
-  Deno/Node JS runtime when available, retries YouTube with alternate clients,
-  and automatically cleans up temporary files after 30 minutes.
+  back to any user's browser, supports optional FF_API_KEY protection, and
+  automatically cleans up temporary files after 30 minutes.
 """
 
 import base64
@@ -24,11 +22,10 @@ import threading
 import time
 import urllib.parse
 import uuid
-import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.2.1"
+VERSION = "1.1.0"
 IS_CLOUD = bool(os.environ.get("PORT")) or os.environ.get("FF_CLOUD_MODE") == "1"
 HOST = os.environ.get("FF_HELPER_HOST") or ("0.0.0.0" if IS_CLOUD else "127.0.0.1")
 PORT = int(os.environ.get("PORT") or os.environ.get("FF_HELPER_PORT") or "8787")
@@ -56,22 +53,8 @@ JOBS: dict[str, dict] = {}
 PROCS: dict[str, subprocess.Popen] = {}
 JOB_TTL_SECONDS = 30 * 60
 
-# Cached at startup so GET /health responds in <1ms without spawning subprocesses
-CACHED_YTDLP_CMD: list[str] | None = None
-CACHED_YTDLP_VERSION: str | None = None
-CACHED_FFMPEG_OK: bool = False
-CACHED_JS_RUNTIME: str | None = None
 
-
-def init_tool_cache():
-    global CACHED_YTDLP_CMD, CACHED_YTDLP_VERSION, CACHED_FFMPEG_OK, CACHED_JS_RUNTIME
-    CACHED_YTDLP_CMD = _detect_ytdlp_cmd()
-    CACHED_YTDLP_VERSION = _detect_ytdlp_version(CACHED_YTDLP_CMD)
-    CACHED_FFMPEG_OK = shutil.which("ffmpeg") is not None
-    CACHED_JS_RUNTIME = _detect_js_runtime_name()
-
-
-def _detect_ytdlp_cmd() -> list[str] | None:
+def get_ytdlp_cmd() -> list[str] | None:
     exe = shutil.which("yt-dlp")
     if exe:
         return [exe]
@@ -89,7 +72,8 @@ def _detect_ytdlp_cmd() -> list[str] | None:
     return None
 
 
-def _detect_ytdlp_version(cmd: list[str] | None) -> str | None:
+def get_ytdlp_version() -> str | None:
+    cmd = get_ytdlp_cmd()
     if not cmd:
         return None
     try:
@@ -99,34 +83,6 @@ def _detect_ytdlp_version(cmd: list[str] | None) -> str | None:
     except Exception:
         pass
     return None
-
-
-def _detect_js_runtime_name() -> str | None:
-    if shutil.which("deno"):
-        return "deno"
-    if shutil.which("node"):
-        return "node"
-    return None
-
-
-def get_ytdlp_cmd() -> list[str] | None:
-    return CACHED_YTDLP_CMD or _detect_ytdlp_cmd()
-
-
-def get_ytdlp_version() -> str | None:
-    return CACHED_YTDLP_VERSION
-
-
-def get_js_runtime_name() -> str | None:
-    return CACHED_JS_RUNTIME
-
-
-def is_youtube_url(url: str) -> bool:
-    try:
-        host = (urllib.parse.urlparse(url).hostname or "").lower()
-        return "youtube.com" in host or "youtu.be" in host
-    except Exception:
-        return False
 
 
 def update_job(job_id: str, **fields):
@@ -150,171 +106,6 @@ def cleanup_loop():
         for _, jdir in expired:
             if jdir and IS_CLOUD and os.path.isdir(jdir):
                 shutil.rmtree(jdir, ignore_errors=True)
-
-
-def build_ytdlp_args(
-    cmd_base: list[str],
-    url: str,
-    save_dir: str,
-    mode: str,
-    audio_format: str,
-    audio_quality: str,
-    video_quality: str,
-    video_format: str,
-    allow_playlist: bool,
-    extra_args: list[str] | None = None,
-) -> list[str]:
-    args = [
-        *cmd_base,
-        "--newline",
-        "--no-simulate",
-        "--windows-filenames",
-        "--progress",
-        "--progress-template",
-        "download:FFPROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
-        "--print",
-        "before_dl:FFTITLE|%(title)s",
-        "--print",
-        "after_move:FFFILE|%(filepath)s",
-        "-P",
-        save_dir,
-        "-o",
-        "%(title).120s [%(id)s].%(ext)s",
-    ]
-
-    js_rt = get_js_runtime_name()
-    if js_rt:
-        args += ["--js-runtimes", js_rt]
-
-    if COOKIES_FILE and os.path.isfile(COOKIES_FILE):
-        args += ["--cookies", COOKIES_FILE]
-
-    if not allow_playlist:
-        args.append("--no-playlist")
-
-    if mode == "audio":
-        ytdlp_audio_fmt = "vorbis" if audio_format == "ogg" else audio_format
-        args += ["-x", "--audio-format", ytdlp_audio_fmt]
-        if audio_format not in ("wav", "flac"):
-            args += ["--audio-quality", f"{audio_quality}K"]
-    else:
-        if video_format == "mp4":
-            if video_quality == "best":
-                fmt_selector = (
-                    "bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/"
-                    "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-                    "bestvideo+bestaudio/best"
-                )
-            else:
-                fmt_selector = (
-                    f"bestvideo[height<={video_quality}][vcodec^=avc1]+bestaudio[ext=m4a]/"
-                    f"bestvideo[height<={video_quality}][ext=mp4]+bestaudio[ext=m4a]/"
-                    f"bestvideo[height<={video_quality}]+bestaudio/"
-                    f"best[height<={video_quality}]/best"
-                )
-        else:
-            if video_quality == "best":
-                fmt_selector = "bestvideo+bestaudio/best"
-            else:
-                fmt_selector = (
-                    f"bestvideo[height<={video_quality}]+bestaudio/"
-                    f"best[height<={video_quality}]/best"
-                )
-        args += ["-f", fmt_selector, "--merge-output-format", video_format]
-
-    if extra_args:
-        args.extend(extra_args)
-
-    args.append(url)
-    return args
-
-
-def execute_ytdlp_attempt(
-    job_id: str, args: list[str]
-) -> tuple[int, list[str], list[str], bool]:
-    last_lines: list[str] = []
-    saved_paths: list[str] = []
-
-    env = os.environ.copy()
-    env["PYTHONUTF8"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    env.setdefault("XDG_CACHE_HOME", os.path.join(tempfile.gettempdir(), "ff_cache"))
-    env.setdefault("DENO_DIR", os.path.join(tempfile.gettempdir(), "ff_deno_cache"))
-
-    proc = subprocess.Popen(
-        args,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-    )
-    with JOBS_LOCK:
-        PROCS[job_id] = proc
-
-    assert proc.stdout is not None
-    for raw_line in proc.stdout:
-        line = raw_line.strip()
-        if not line:
-            continue
-
-        if line.startswith("FFTITLE|"):
-            title = line.split("|", 1)[1].strip()
-            if title:
-                update_job(job_id, title=title)
-            continue
-
-        if line.startswith("FFFILE|"):
-            fp = line.split("|", 1)[1].strip()
-            if fp and fp not in saved_paths:
-                saved_paths.append(fp)
-            continue
-
-        if line.startswith("FFPROG|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                pct_match = re.search(r"(\d+(?:\.\d+)?)", parts[1])
-                pct = float(pct_match.group(1)) if pct_match else 0.0
-                speed = parts[2].strip()
-                eta = parts[3].strip()
-                update_job(
-                    job_id,
-                    status="downloading",
-                    progress=min(99, max(2, int(round(pct)))),
-                    speed="" if speed in ("NA", "Unknown", "N/A") else speed,
-                    eta="" if eta in ("NA", "Unknown", "N/A") else eta,
-                )
-            continue
-
-        if (
-            line.startswith("[ExtractAudio]")
-            or line.startswith("[Merger]")
-            or line.startswith("[Fixup")
-            or line.startswith("[VideoRemuxer]")
-        ):
-            update_job(job_id, status="processing", progress=96, speed="", eta="")
-        elif "[download] Destination:" in line:
-            maybe_path = line.split("Destination:", 1)[1].strip()
-            if maybe_path and not saved_paths:
-                saved_paths.append(maybe_path)
-        elif "has already been downloaded" in line:
-            m = re.search(r"\[download\]\s+(.+?)\s+has already been downloaded", line)
-            if m:
-                fp = m.group(1).strip()
-                if fp and fp not in saved_paths:
-                    saved_paths.append(fp)
-
-        last_lines.append(line)
-        if len(last_lines) > 20:
-            last_lines.pop(0)
-
-    code = proc.wait()
-    with JOBS_LOCK:
-        was_cancelled = JOBS.get(job_id, {}).get("status") == "cancelled"
-        PROCS.pop(job_id, None)
-
-    return code, last_lines, saved_paths, was_cancelled
 
 
 def run_download_job(job_id: str, payload: dict):
@@ -348,98 +139,140 @@ def run_download_job(job_id: str, payload: dict):
         update_job(job_id, status="error", error=f"Cannot create folder '{save_dir}': {exc}")
         return
 
+    args = [
+        *cmd_base,
+        "--newline",
+        "--no-simulate",
+        "--windows-filenames",
+        "--progress",
+        "--progress-template",
+        "download:FFPROG|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
+        "--print",
+        "before_dl:FFTITLE|%(title)s",
+        "--print",
+        "after_move:FFFILE|%(filepath)s",
+        "-P",
+        save_dir,
+        "-o",
+        "%(title).120s [%(id)s].%(ext)s",
+    ]
+
+    if COOKIES_FILE and os.path.isfile(COOKIES_FILE):
+        args += ["--cookies", COOKIES_FILE]
+
+    if not allow_playlist:
+        args.append("--no-playlist")
+
+    if mode == "audio":
+        ytdlp_audio_fmt = "vorbis" if audio_format == "ogg" else audio_format
+        args += ["-x", "--audio-format", ytdlp_audio_fmt]
+        if audio_format not in ("wav", "flac"):
+            args += ["--audio-quality", f"{audio_quality}K"]
+    else:
+        if video_quality == "best":
+            fmt_selector = "bestvideo+bestaudio/best"
+        else:
+            fmt_selector = (
+                f"bestvideo[height<={video_quality}]+bestaudio/"
+                f"best[height<={video_quality}]/best"
+            )
+        args += ["-f", fmt_selector, "--merge-output-format", video_format]
+
+    args.append(url)
     update_job(job_id, status="downloading", progress=2)
 
-    # Attempt strategy: default first; on YouTube bot/403 errors, retry alternate player clients
-    attempts: list[list[str] | None] = [None]
-    if is_youtube_url(url) and not COOKIES_FILE:
-        attempts.append(
-            ["--extractor-args", "youtube:player_client=android_vr,tv_embedded,mweb"]
-        )
-        attempts.append(["--extractor-args", "youtube:player_client=ios,web_creator"])
-
-    code = 1
     last_lines: list[str] = []
-    saved_paths: list[str] = []
+    saved_path: str | None = None
 
     try:
-        for idx, extra_args in enumerate(attempts):
-            args = build_ytdlp_args(
-                cmd_base=cmd_base,
-                url=url,
-                save_dir=save_dir,
-                mode=mode,
-                audio_format=audio_format,
-                audio_quality=audio_quality,
-                video_quality=video_quality,
-                video_format=video_format,
-                allow_playlist=allow_playlist,
-                extra_args=extra_args,
-            )
-            code, last_lines, saved_paths, was_cancelled = execute_ytdlp_attempt(job_id, args)
-            if was_cancelled:
-                return
-            if code == 0:
-                break
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
 
-            joined_err = " ".join(last_lines).lower()
-            should_retry = (
-                idx + 1 < len(attempts)
-                and (
-                    "confirm you" in joined_err
-                    or "not a bot" in joined_err
-                    or "403" in joined_err
-                    or "player response" in joined_err
-                    or "sign in" in joined_err
-                )
-            )
-            if not should_retry:
-                break
-            update_job(job_id, status="downloading", progress=4, speed="", eta="")
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+        with JOBS_LOCK:
+            PROCS[job_id] = proc
+
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if not line:
+                continue
+
+            if line.startswith("FFTITLE|"):
+                title = line.split("|", 1)[1].strip()
+                if title:
+                    update_job(job_id, title=title)
+                continue
+
+            if line.startswith("FFFILE|"):
+                fp = line.split("|", 1)[1].strip()
+                if fp:
+                    saved_path = fp
+                continue
+
+            if line.startswith("FFPROG|"):
+                parts = line.split("|")
+                if len(parts) >= 4:
+                    pct_match = re.search(r"(\d+(?:\.\d+)?)", parts[1])
+                    pct = float(pct_match.group(1)) if pct_match else 0.0
+                    speed = parts[2].strip()
+                    eta = parts[3].strip()
+                    update_job(
+                        job_id,
+                        status="downloading",
+                        progress=min(99, max(2, int(round(pct)))),
+                        speed="" if speed in ("NA", "Unknown", "N/A") else speed,
+                        eta="" if eta in ("NA", "Unknown", "N/A") else eta,
+                    )
+                continue
+
+            if (
+                line.startswith("[ExtractAudio]")
+                or line.startswith("[Merger]")
+                or line.startswith("[Fixup")
+                or line.startswith("[VideoRemuxer]")
+            ):
+                update_job(job_id, status="processing", progress=96, speed="", eta="")
+            elif "[download] Destination:" in line:
+                maybe_path = line.split("Destination:", 1)[1].strip()
+                if maybe_path:
+                    saved_path = maybe_path
+            elif "has already been downloaded" in line:
+                m = re.search(r"\[download\]\s+(.+?)\s+has already been downloaded", line)
+                if m:
+                    saved_path = m.group(1).strip()
+
+            last_lines.append(line)
+            if len(last_lines) > 15:
+                last_lines.pop(0)
+
+        code = proc.wait()
+        with JOBS_LOCK:
+            was_cancelled = JOBS.get(job_id, {}).get("status") == "cancelled"
+            PROCS.pop(job_id, None)
+
+        if was_cancelled:
+            return
 
         if code != 0:
-            sys.stdout.write(
-                f"[helper] job {job_id} failed (code {code}): {' | '.join(last_lines[-5:])}\n"
-            )
-            sys.stdout.flush()
-            joined_err = " ".join(last_lines)
-            if "not a bot" in joined_err.lower() or "confirm you" in joined_err.lower():
-                err_msg = (
-                    "YT_BOT_BLOCKED: YouTube blocked this cloud server IP (bot verification). "
-                    "Set YT_COOKIES_B64 in Render environment variables or use the Local Helper."
-                )
-            else:
-                err_msg = " | ".join(last_lines[-3:]) or f"yt-dlp exited with code {code}"
+            err_msg = " | ".join(last_lines[-3:]) or f"yt-dlp exited with code {code}"
             update_job(job_id, status="error", error=err_msg, speed="", eta="")
             return
 
-        # Filter to files that actually exist on disk
-        existing_files = [p for p in saved_paths if p and os.path.isfile(p)]
-        if not existing_files and os.path.isdir(save_dir):
-            # Fallback scan in cloud per-job folder
-            if IS_CLOUD:
-                existing_files = [
-                    os.path.join(save_dir, fn)
-                    for fn in sorted(os.listdir(save_dir))
-                    if os.path.isfile(os.path.join(save_dir, fn))
-                ]
-
-        final_path: str | None = existing_files[-1] if existing_files else None
-
-        # In Cloud Mode, if a playlist downloaded multiple tracks, bundle them into a single ZIP
-        if IS_CLOUD and len(existing_files) > 1:
-            update_job(job_id, status="processing", progress=97, speed="", eta="")
-            zip_path = os.path.join(save_dir, f"playlist_{job_id}.zip")
-            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
-                for fp in existing_files:
-                    zf.write(fp, arcname=os.path.basename(fp))
-            final_path = zip_path
-
         file_size = 0
         file_name = ""
-        if final_path and os.path.isfile(final_path):
-            file_size = os.path.getsize(final_path)
-            file_name = os.path.basename(final_path)
+        if saved_path and os.path.isfile(saved_path):
+            file_size = os.path.getsize(saved_path)
+            file_name = os.path.basename(saved_path)
 
         update_job(
             job_id,
@@ -447,8 +280,8 @@ def run_download_job(job_id: str, payload: dict):
             progress=100,
             speed="",
             eta="",
-            savedPath="" if IS_CLOUD else (final_path or save_dir),
-            _internalPath=final_path or "",
+            savedPath="" if IS_CLOUD else (saved_path or save_dir),
+            _internalPath=saved_path or "",
             fileName=file_name,
             fileSize=file_size,
         )
@@ -507,15 +340,12 @@ class CompanionHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, code: int, obj: dict):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        try:
-            self.send_response(code)
-            self._send_cors_headers()
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        self.send_response(code)
+        self._send_cors_headers()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _read_json(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or "0")
@@ -523,12 +353,6 @@ class CompanionHandler(BaseHTTPRequestHandler):
             return {}
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
-
-    def do_HEAD(self):
-        self.send_response(200)
-        self._send_cors_headers()
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.end_headers()
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -548,10 +372,8 @@ class CompanionHandler(BaseHTTPRequestHandler):
                     "version": VERSION,
                     "remote": IS_CLOUD,
                     "authRequired": bool(API_KEY),
-                    "ytdlp": CACHED_YTDLP_VERSION,
-                    "ffmpeg": CACHED_FFMPEG_OK,
-                    "jsRuntime": CACHED_JS_RUNTIME,
-                    "cookiesConfigured": bool(COOKIES_FILE),
+                    "ytdlp": get_ytdlp_version(),
+                    "ffmpeg": shutil.which("ffmpeg") is not None,
                     "defaultDir": "" if IS_CLOUD else DEFAULT_DOWNLOAD_DIR,
                 },
             )
@@ -669,22 +491,18 @@ class CompanionHandler(BaseHTTPRequestHandler):
 
 def main():
     os.makedirs(DEFAULT_DOWNLOAD_DIR, exist_ok=True)
-    init_tool_cache()
     if IS_CLOUD:
         threading.Thread(target=cleanup_loop, daemon=True).start()
 
     server = ThreadingHTTPServer((HOST, PORT), CompanionHandler)
-    ytdlp_ver = CACHED_YTDLP_VERSION or "NOT INSTALLED"
-    ffmpeg_ok = "OK" if CACHED_FFMPEG_OK else "MISSING"
-    js_rt = CACHED_JS_RUNTIME or "NONE"
+    ytdlp_ver = get_ytdlp_version() or "NOT INSTALLED"
+    ffmpeg_ok = "OK" if shutil.which("ffmpeg") else "MISSING"
     mode_label = "CLOUD" if IS_CLOUD else "LOCAL"
     print("=" * 60)
     print(f"  Format Factory Web — Download Helper v{VERSION} ({mode_label})")
     print(f"  Listening on: http://{HOST}:{PORT}")
     print(f"  yt-dlp:       {ytdlp_ver}")
     print(f"  FFmpeg:       {ffmpeg_ok}")
-    print(f"  JS Runtime:   {js_rt}")
-    print(f"  Cookies:      {'CONFIGURED' if COOKIES_FILE else 'NONE'}")
     print(f"  Auth Key:     {'ENABLED' if API_KEY else 'OPEN'}")
     print(f"  Download dir: {DEFAULT_DOWNLOAD_DIR}")
     print("=" * 60)

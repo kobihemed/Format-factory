@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Combine, Globe, RefreshCw, Scissors } from 'lucide-react';
+import { Combine, Globe, Image as ImageIcon, Music, Scissors } from 'lucide-react';
 import { Lang, translations } from './i18n/translations';
 import { SkinId } from './themes/skins';
 import { EngineStatus, ffmpegEngine } from './engine/ffmpegClient';
 import { Header } from './components/Header';
 import { ConverterTab } from './components/ConverterTab';
+import { ImageConverterTab } from './components/ImageConverterTab';
 import { CutterTab } from './components/CutterTab';
 import { JoinerTab } from './components/JoinerTab';
 import { UrlDownloaderTab } from './components/UrlDownloaderTab';
 
-type TabId = 'converter' | 'cutter' | 'joiner' | 'url';
+type TabId = 'converter' | 'images' | 'cutter' | 'joiner' | 'url';
 
 export function App() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -46,11 +47,50 @@ export function App() {
 
   const t = translations[lang];
 
-  const tabs: { id: TabId; label: string; icon: typeof RefreshCw }[] = [
-    { id: 'converter', label: t.tabConverter, icon: RefreshCw },
-    { id: 'cutter', label: t.tabCutter, icon: Scissors },
-    { id: 'joiner', label: t.tabJoiner, icon: Combine },
-    { id: 'url', label: t.tabUrl, icon: Globe },
+  const tabs: {
+    id: TabId;
+    label: string;
+    sub: string;
+    icon: typeof Music;
+    tint: string;
+    badge?: string;
+  }[] = [
+    {
+      id: 'converter',
+      label: t.tabConverter,
+      sub: t.tabConverterSub,
+      icon: Music,
+      tint: '#4f46e5',
+    },
+    {
+      id: 'images',
+      label: t.tabImages,
+      sub: t.tabImagesSub,
+      icon: ImageIcon,
+      tint: '#e11d48',
+      badge: 'HEIC',
+    },
+    {
+      id: 'cutter',
+      label: t.tabCutter,
+      sub: t.tabCutterSub,
+      icon: Scissors,
+      tint: '#d97706',
+    },
+    {
+      id: 'joiner',
+      label: t.tabJoiner,
+      sub: t.tabJoinerSub,
+      icon: Combine,
+      tint: '#0d9488',
+    },
+    {
+      id: 'url',
+      label: t.tabUrl,
+      sub: t.tabUrlSub,
+      icon: Globe,
+      tint: '#dc2626',
+    },
   ];
 
   return (
@@ -64,14 +104,14 @@ export function App() {
       />
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
-        {/* Hero Subtitle + Tool Tabs */}
-        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="max-w-xl text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+        {/* Upgraded Studio Tool Dock */}
+        <div className="mb-6 space-y-3">
+          <p className="text-xs leading-relaxed sm:text-sm" style={{ color: 'var(--text-muted)' }}>
             {t.tagline}
           </p>
 
           <nav
-            className="ff-card inline-flex flex-wrap rounded-2xl p-1.5"
+            className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5"
             aria-label="Tools"
           >
             {tabs.map((tab) => {
@@ -82,23 +122,63 @@ export function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className="inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition sm:text-sm cursor-pointer"
+                  className="ff-card group relative flex items-center gap-3 rounded-2xl p-3 text-start transition-all cursor-pointer"
                   style={{
-                    background: active ? 'var(--accent)' : 'transparent',
-                    color: active ? 'var(--accent-text)' : 'var(--text-muted)',
+                    background: active ? 'var(--accent)' : 'var(--bg-card)',
+                    borderColor: active ? 'var(--accent)' : 'var(--border-color)',
+                    color: active ? 'var(--accent-text)' : 'var(--text-main)',
+                    transform: active ? 'translateY(-1px)' : 'none',
                   }}
                 >
-                  <Icon className="h-4 w-4" />
-                  <span>{tab.label}</span>
+                  <div
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition"
+                    style={{
+                      background: active ? 'rgba(255,255,255,0.2)' : 'var(--bg-subtle)',
+                      color: active ? 'var(--accent-text)' : tab.tint,
+                    }}
+                  >
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-xs font-extrabold sm:text-sm">
+                        {tab.label}
+                      </span>
+                      {tab.badge && (
+                        <span
+                          className="rounded-md px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide"
+                          style={{
+                            background: active
+                              ? 'rgba(255,255,255,0.25)'
+                              : 'var(--accent-soft)',
+                            color: active ? 'var(--accent-text)' : 'var(--accent)',
+                          }}
+                        >
+                          {tab.badge}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className="truncate text-[10px] font-medium opacity-80"
+                      style={{
+                        color: active ? 'var(--accent-text)' : 'var(--text-muted)',
+                      }}
+                    >
+                      {tab.sub}
+                    </div>
+                  </div>
                 </button>
               );
             })}
           </nav>
         </div>
 
-        {/* Keep tabs mounted via hidden classes so user queue/files persist when switching tools */}
+        {/* Keep tabs mounted via hidden classes so user queues/files persist when switching tools */}
         <div className={activeTab === 'converter' ? 'block' : 'hidden'}>
           <ConverterTab lang={lang} />
+        </div>
+        <div className={activeTab === 'images' ? 'block' : 'hidden'}>
+          <ImageConverterTab lang={lang} />
         </div>
         <div className={activeTab === 'cutter' ? 'block' : 'hidden'}>
           <CutterTab lang={lang} />

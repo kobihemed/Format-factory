@@ -49,7 +49,7 @@ import { downloadAsZip, triggerSingleDownload } from '../engine/zipExporter';
 interface UrlQueueItem {
   id: string;
   url: string;
-  platform: { label: string; color: string; isDirectMedia: boolean; requiresServer: boolean };
+  platform: { label: string; color: string; isDirectMedia: boolean };
   mode: DownloadMediaMode;
   audioFormat: AudioFormatId;
   videoFormat: VideoFormatOption;
@@ -112,22 +112,22 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
   const stopAllRef = useRef(false);
   const abortControllersRef = useRef(new Map<string, AbortController>());
   const activeHelperJobsRef = useRef(new Map<string, string>());
-  const endpointRef = useRef(endpoint);
-  endpointRef.current = endpoint;
 
-  const refreshHelper = useCallback(async (targetUrl?: string) => {
-    const u = targetUrl ?? endpointRef.current;
-    setCheckingHelper(true);
-    const status = await checkHelperHealth(u);
-    setHelper(status);
-    if (status.online && status.defaultDir) {
-      setSavePath((prev) => prev || status.defaultDir || '');
-    }
-    setCheckingHelper(false);
-    return status;
-  }, []);
+  const refreshHelper = useCallback(
+    async (targetUrl?: string) => {
+      const u = targetUrl ?? endpoint;
+      setCheckingHelper(true);
+      const status = await checkHelperHealth(u);
+      setHelper(status);
+      if (status.online && status.defaultDir) {
+        setSavePath((prev) => prev || status.defaultDir || '');
+      }
+      setCheckingHelper(false);
+      return status;
+    },
+    [endpoint],
+  );
 
-  // Only check connection once on initial mount (never on every keystroke while typing endpoint!)
   useEffect(() => {
     refreshHelper();
   }, [refreshHelper]);
@@ -195,7 +195,7 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
 
   const processSingleItem = async (
     item: UrlQueueItem,
-    activeHealth: HelperHealth,
+    helperOnline: boolean,
   ): Promise<void> => {
     if (stopAllRef.current) return;
 
@@ -203,13 +203,11 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
       setQueue((prev) => prev.map((q) => (q.id === item.id ? { ...q, ...patch } : q)));
     };
 
-    const currentEndpoint = endpointRef.current;
-
-    if (activeHealth.online) {
+    if (helperOnline) {
       update({ status: 'downloading', progress: 2, error: undefined });
       try {
         const jobId = await startHelperDownload(
-          currentEndpoint,
+          endpoint,
           {
             url: item.url,
             mode: item.mode,
@@ -227,15 +225,15 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
 
         while (!stopAllRef.current) {
           await new Promise((r) => setTimeout(r, 650));
-          const snap = await pollHelperJob(currentEndpoint, jobId, apiKey);
+          const snap = await pollHelperJob(endpoint, jobId, apiKey);
 
           if (snap.status === 'done') {
             let localSavedPath = snap.savedPath;
             let blob: Blob | undefined;
             let blobUrl: string | undefined;
 
-            // Remote cloud server: automatically pull file to user's computer using fresh health (not stale state!)
-            if (activeHealth.remote) {
+            // Remote cloud server: automatically pull file to user's computer!
+            if (helper.remote) {
               update({
                 status: 'processing',
                 progress: 98,
@@ -243,7 +241,7 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
                 eta: '',
                 title: snap.title || item.title,
               });
-              blob = await fetchHelperFileBlob(currentEndpoint, jobId, apiKey);
+              blob = await fetchHelperFileBlob(endpoint, jobId, apiKey);
               const fname =
                 snap.fileName ||
                 `${snap.title || 'download'}.${item.mode === 'audio' ? item.audioFormat : item.videoFormat}`;
@@ -270,18 +268,11 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
             break;
           }
           if (snap.status === 'error') {
-            const rawErr = snap.error || 'Download failed';
-            const friendlyErr =
-              rawErr.includes('YT_BOT_BLOCKED') ||
-              /Sign in to confirm you.?re not a bot/i.test(rawErr)
-                ? t.urlYtBotBlocked
-                : rawErr;
-            if (friendlyErr === t.urlYtBotBlocked) setShowSetup(true);
             update({
               status: 'error',
               speed: '',
               eta: '',
-              error: friendlyErr,
+              error: snap.error || 'Download failed',
             });
             break;
           }
@@ -308,8 +299,8 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
       return;
     }
 
-    // Browser Direct Mode — pre-check known web apps that always require yt-dlp
-    if (item.platform.requiresServer) {
+    // Browser Direct Mode
+    if (!item.platform.isDirectMedia) {
       setShowSetup(true);
       update({
         status: 'error',
@@ -359,14 +350,10 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
       } else {
         const msg = err instanceof Error ? err.message : String(err);
         const friendly =
-          msg === 'NEEDS_HELPER'
+          msg === 'NEEDS_HELPER' || msg.includes('Failed to fetch')
             ? t.urlNeedsHelperErr
-            : msg.includes('Failed to fetch') || msg.includes('NetworkError')
-              ? t.urlCorsBlocked
-              : msg;
-        if (friendly === t.urlNeedsHelperErr || friendly === t.urlCorsBlocked) {
-          setShowSetup(true);
-        }
+            : msg;
+        if (friendly === t.urlNeedsHelperErr) setShowSetup(true);
         update({ status: 'error', error: friendly });
       }
     } finally {
@@ -382,6 +369,7 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
 
     // Quick fresh health check before launching batch
     const freshHealth = await refreshHelper();
+    const useHelper = freshHealth.online;
 
     let cursor = 0;
     const workerCount = Math.max(1, Math.min(concurrency, itemsToRun.length));
@@ -390,7 +378,7 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
       while (!stopAllRef.current) {
         const idx = cursor++;
         if (idx >= itemsToRun.length) break;
-        await processSingleItem(itemsToRun[idx], freshHealth);
+        await processSingleItem(itemsToRun[idx], useHelper);
       }
     };
 
@@ -705,12 +693,8 @@ export function UrlDownloaderTab({ lang }: UrlDownloaderTabProps) {
                   style={{ color: 'var(--success)' }}
                 >
                   yt-dlp: {helper.ytdlp || 'missing'} • FFmpeg:{' '}
-                  {helper.ffmpeg ? 'OK' : 'missing'}
-                  {helper.jsRuntime ? ` • JS: ${helper.jsRuntime}` : ''}
-                  {helper.remote
-                    ? ` • Cookies: ${helper.cookiesConfigured ? 'OK' : 'none'}`
-                    : ''}{' '}
-                  • {helper.remote ? 'Cloud Mode' : 'Local Mode'} • v{helper.version}
+                  {helper.ffmpeg ? 'OK' : 'missing'} •{' '}
+                  {helper.remote ? 'Cloud Mode' : 'Local Mode'} • v{helper.version}
                 </div>
               )}
             </div>
