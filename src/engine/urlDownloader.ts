@@ -12,6 +12,8 @@ export interface HelperHealth {
   version?: string;
   ytdlp?: string | null;
   ffmpeg?: boolean;
+  jsRuntime?: string | null;
+  cookiesConfigured?: boolean;
   defaultDir?: string;
 }
 
@@ -105,7 +107,7 @@ export async function checkHelperHealth(baseUrl: string): Promise<HelperHealth> 
   const clean = normalizeBaseUrl(baseUrl);
   if (!clean) return { online: false };
   const ctrl = new AbortController();
-  const timeoutMs = isLocalEndpoint(clean) ? 2500 : 45000;
+  const timeoutMs = isLocalEndpoint(clean) ? 2500 : 65000;
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(`${clean}/health`, {
@@ -121,6 +123,8 @@ export async function checkHelperHealth(baseUrl: string): Promise<HelperHealth> 
       version: data?.version,
       ytdlp: data?.ytdlp ?? null,
       ffmpeg: Boolean(data?.ffmpeg),
+      jsRuntime: data?.jsRuntime ?? null,
+      cookiesConfigured: Boolean(data?.cookiesConfigured),
       defaultDir: data?.defaultDir ?? '',
     };
   } catch {
@@ -268,6 +272,7 @@ export function detectPlatform(urlStr: string): {
   label: string;
   color: string;
   isDirectMedia: boolean;
+  requiresServer: boolean;
 } {
   try {
     const u = new URL(urlStr);
@@ -275,39 +280,45 @@ export function detectPlatform(urlStr: string): {
     const ext = getFileExtension(u.pathname);
 
     if (host.includes('youtube.com') || host.includes('youtu.be')) {
-      return { label: 'YouTube', color: '#dc2626', isDirectMedia: false };
+      return { label: 'YouTube', color: '#dc2626', isDirectMedia: false, requiresServer: true };
     }
     if (host.includes('tiktok.com')) {
-      return { label: 'TikTok', color: '#0f172a', isDirectMedia: false };
+      return { label: 'TikTok', color: '#0f172a', isDirectMedia: false, requiresServer: true };
     }
     if (host.includes('instagram.com')) {
-      return { label: 'Instagram', color: '#db2777', isDirectMedia: false };
+      return { label: 'Instagram', color: '#db2777', isDirectMedia: false, requiresServer: true };
     }
     if (host.includes('vimeo.com')) {
-      return { label: 'Vimeo', color: '#0284c7', isDirectMedia: false };
+      return { label: 'Vimeo', color: '#0284c7', isDirectMedia: false, requiresServer: true };
     }
     if (host.includes('soundcloud.com')) {
-      return { label: 'SoundCloud', color: '#ea580c', isDirectMedia: false };
+      return { label: 'SoundCloud', color: '#ea580c', isDirectMedia: false, requiresServer: true };
     }
     if (host.includes('twitter.com') || host.includes('x.com')) {
-      return { label: 'X / Twitter', color: '#334155', isDirectMedia: false };
+      return { label: 'X / Twitter', color: '#334155', isDirectMedia: false, requiresServer: true };
     }
     if (host.includes('facebook.com') || host.includes('fb.watch')) {
-      return { label: 'Facebook', color: '#2563eb', isDirectMedia: false };
+      return { label: 'Facebook', color: '#2563eb', isDirectMedia: false, requiresServer: true };
     }
     if (host.includes('twitch.tv')) {
-      return { label: 'Twitch', color: '#7c3aed', isDirectMedia: false };
+      return { label: 'Twitch', color: '#7c3aed', isDirectMedia: false, requiresServer: true };
     }
     if (DIRECT_MEDIA_EXTS.has(ext)) {
       return {
         label: `Direct ${ext.toUpperCase()}`,
         color: '#059669',
         isDirectMedia: true,
+        requiresServer: false,
       };
     }
-    return { label: host.replace(/^www\./, ''), color: '#4f46e5', isDirectMedia: false };
+    return {
+      label: host.replace(/^www\./, ''),
+      color: '#4f46e5',
+      isDirectMedia: false,
+      requiresServer: false,
+    };
   } catch {
-    return { label: 'URL', color: '#64748b', isDirectMedia: false };
+    return { label: 'URL', color: '#64748b', isDirectMedia: false, requiresServer: false };
   }
 }
 
