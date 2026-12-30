@@ -64,11 +64,14 @@ export function JoinerTab({ lang }: JoinerTabProps) {
   const [result, setResult] = useState<ConversionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const resultUrlRef = useRef<string | null>(null);
+  resultUrlRef.current = result?.url ?? null;
+
   useEffect(() => {
     return () => {
-      if (result?.url) URL.revokeObjectURL(result.url);
+      if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
     };
-  }, [result]);
+  }, []);
 
   const addFiles = (fileList: FileList | File[]) => {
     const incoming = Array.from(fileList);
@@ -145,6 +148,7 @@ export function JoinerTab({ lang }: JoinerTabProps) {
           mode,
           gapSeconds,
           crossfadeSeconds,
+          trackDurations: tracks.map((tr) => tr.duration),
         },
         (pct) => setProgress(Math.max(5, pct)),
       );
@@ -157,6 +161,15 @@ export function JoinerTab({ lang }: JoinerTabProps) {
   };
 
   const knownDuration = tracks.reduce((sum, tr) => sum + (tr.duration ?? 0), 0);
+  const knownTrackDurations = tracks
+    .map((tr) => tr.duration)
+    .filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d > 0);
+  const minTrackDuration =
+    knownTrackDurations.length > 0 ? Math.min(...knownTrackDurations) : null;
+  const crossfadeWillClamp =
+    mode === 'crossfade' &&
+    minTrackDuration !== null &&
+    crossfadeSeconds > minTrackDuration * 0.45;
   const spec = FORMAT_MAP[format];
 
   return (
@@ -396,6 +409,11 @@ export function JoinerTab({ lang }: JoinerTabProps) {
                   onChange={(e) => setCrossfadeSeconds(Number(e.target.value))}
                   className="w-full"
                 />
+                {crossfadeWillClamp && (
+                  <p className="mt-1 text-[11px] font-medium" style={{ color: 'var(--warning)' }}>
+                    {t.crossfadeClamped}
+                  </p>
+                )}
               </div>
             )}
           </div>

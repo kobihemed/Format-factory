@@ -51,6 +51,8 @@ interface QueueItem {
   status: 'pending' | 'converting' | 'done' | 'error';
   progress: number;
   result?: ConversionResult;
+  previewUrl?: string;
+  previewError?: string;
   error?: string;
 }
 
@@ -81,6 +83,9 @@ export function ConverterTab({ lang }: ConverterTabProps) {
   const [isRunning, setIsRunning] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
+  const queueRef = useRef<QueueItem[]>(queue);
+  queueRef.current = queue;
 
   const currentSpec = FORMAT_MAP[selectedFormat];
 
@@ -89,6 +94,10 @@ export function ConverterTab({ lang }: ConverterTabProps) {
       if (previewAudioRef.current) {
         previewAudioRef.current.pause();
       }
+      queueRef.current.forEach((q) => {
+        if (q.result?.url) URL.revokeObjectURL(q.result.url);
+        if (q.previewUrl) URL.revokeObjectURL(q.previewUrl);
+      });
     };
   }, []);
 
@@ -98,10 +107,21 @@ export function ConverterTab({ lang }: ConverterTabProps) {
     if (!spec.lossless && spec.defaultBitrate) {
       setBitrate(spec.defaultBitrate);
     }
-    // Update pending items to the newly picked target format
+    // Prevent hidden low sample rates (e.g. 22050 Hz from Voice preset) from breaking AC3/OPUS
+    // or silently downgrading Lossless formats
+    if (spec.lossless && sampleRate === '22050') {
+      setSampleRate('original');
+    } else if (fmt === 'ac3' && sampleRate === '22050') {
+      setSampleRate('44100');
+    } else if (fmt === 'opus' && sampleRate !== 'original' && sampleRate !== '48000') {
+      setSampleRate('48000');
+    }
+    // Update pending and errored items to the newly picked target format
     setQueue((prev) =>
       prev.map((item) =>
-        item.status === 'pending' ? { ...item, targetFormat: fmt } : item,
+        item.status === 'pending' || item.status === 'error'
+          ? { ...item, targetFormat: fmt, error: undefined }
+          : item,
       ),
     );
   };
@@ -111,7 +131,13 @@ export function ConverterTab({ lang }: ConverterTabProps) {
     const preset = QUALITY_PRESETS.find((p) => p.id === presetId);
     if (preset) {
       setBitrate(preset.bitrate);
-      setSampleRate(preset.sampleRate);
+      if (selectedFormat === 'ac3' && preset.sampleRate === '22050') {
+        setSampleRate('44100');
+      } else if (selectedFormat === 'opus' && preset.sampleRate !== 'original') {
+        setSampleRate('48000');
+      } else {
+        setSampleRate(preset.sampleRate);
+      }
     }
   };
 
@@ -153,6 +179,9 @@ export function ConverterTab({ lang }: ConverterTabProps) {
       if (target?.result?.url) {
         URL.revokeObjectURL(target.result.url);
       }
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
       return prev.filter((q) => q.id !== id);
     });
   };
@@ -163,6 +192,7 @@ export function ConverterTab({ lang }: ConverterTabProps) {
     setPlayingId(null);
     queue.forEach((q) => {
       if (q.result?.url) URL.revokeObjectURL(q.result.url);
+      if (q.previewUrl) URL.revokeObjectURL(q.previewUrl);
     });
     setQueue([]);
   };
@@ -176,6 +206,7 @@ export function ConverterTab({ lang }: ConverterTabProps) {
               status: 'pending',
               progress: 0,
               error: undefined,
+              previewError: undefined,
               targetFormat: selectedFormat,
             }
           : q,
@@ -183,7 +214,7 @@ export function ConverterTab({ lang }: ConverterTabProps) {
     );
   };
 
-  const togglePreview = (item: QueueItem) => {
+  const togglePreview = async (item: QueueItem) => {
     if (!item.result?.url) return;
     if (playingId === item.id) {
       previewAudioRef.current?.pause();
@@ -192,12 +223,61 @@ export function ConverterTab({ lang }: ConverterTabProps) {
     }
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
+      setPlayingId(null);
     }
-    const audio = new Audio(item.result.url);
+
+    const spec = FORMAT_MAP[item.targetFormat];
+    let playUrl = item.previewUrl || item.result.url;
+
+    // For formats browsers cannot decode natively (AIFF, AC3, WMA), generate a cached MP3 preview
+    if (!spec.browserPlayable && !item.previewUrl) {
+      if (isRunning) {
+        setQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, previewError: t.previewBusy } : q)),
+        );
+        return;
+      }
+      setLoadingPreviewId(item.id);
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, previewError: undefined } : q)),
+      );
+      try {
+        playUrl = await ffmpegEngine.createPreviewUrl(item.result.blob, item.result.fileName);
+        setQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, previewUrl: playUrl } : q)),
+        );
+      } catch {
+        setLoadingPreviewId(null);
+        setQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, previewError: t.previewFailed } : q)),
+        );
+        return;
+      } finally {
+        setLoadingPreviewId(null);
+      }
+    }
+
+    const audio = new Audio(playUrl);
     audio.onended = () => setPlayingId(null);
-    audio.play().catch(() => setPlayingId(null));
+    audio.onerror = () => {
+      setPlayingId(null);
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, previewError: t.previewFailed } : q)),
+      );
+    };
     previewAudioRef.current = audio;
-    setPlayingId(item.id);
+    try {
+      await audio.play();
+      setPlayingId(item.id);
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, previewError: undefined } : q)),
+      );
+    } catch {
+      setPlayingId(null);
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, previewError: t.previewFailed } : q)),
+      );
+    }
   };
 
   const handleConvertAll = async () => {
@@ -280,6 +360,11 @@ export function ConverterTab({ lang }: ConverterTabProps) {
   const handleStop = () => {
     stopFlagRef.current = true;
     ffmpegEngine.abortAndReset();
+    setQueue((prev) =>
+      prev.map((q) =>
+        q.status === 'converting' ? { ...q, status: 'pending', progress: 0 } : q,
+      ),
+    );
     setIsRunning(false);
   };
 
@@ -524,7 +609,24 @@ export function ConverterTab({ lang }: ConverterTabProps) {
               color: 'var(--text-main)',
             }}
           >
-            <span>{t.advancedToggle}</span>
+            <span className="flex items-center gap-2">
+              <span>{t.advancedToggle}</span>
+              {(sampleRate !== 'original' ||
+                channels !== 'original' ||
+                volume !== 100 ||
+                normalize ||
+                Boolean(metaTitle.trim() || metaArtist.trim() || metaAlbum.trim())) && (
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                  style={{
+                    background: 'var(--accent-soft)',
+                    color: 'var(--accent)',
+                  }}
+                >
+                  {sampleRate !== 'original' ? `${sampleRate}Hz` : t.advancedActive}
+                </span>
+              )}
+            </span>
             {showAdvanced ? (
               <ChevronUp className="h-4 w-4" />
             ) : (
@@ -868,15 +970,24 @@ export function ConverterTab({ lang }: ConverterTabProps) {
                         <>
                           <button
                             type="button"
+                            disabled={loadingPreviewId === item.id}
                             onClick={() => togglePreview(item)}
-                            className="ff-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                            className="ff-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60"
                           >
-                            {isPlaying ? (
+                            {loadingPreviewId === item.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : isPlaying ? (
                               <Square className="h-3.5 w-3.5" />
                             ) : (
                               <Play className="h-3.5 w-3.5" />
                             )}
-                            <span>{isPlaying ? t.stopPreview : t.preview}</span>
+                            <span>
+                              {loadingPreviewId === item.id
+                                ? t.previewLoading
+                                : isPlaying
+                                  ? t.stopPreview
+                                  : t.preview}
+                            </span>
                           </button>
                           <button
                             type="button"
@@ -948,7 +1059,16 @@ export function ConverterTab({ lang }: ConverterTabProps) {
                       style={{ color: 'var(--danger)' }}
                     >
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{item.error}</span>
+                      <span className="break-words">{item.error}</span>
+                    </div>
+                  )}
+                  {item.previewError && (
+                    <div
+                      className="mt-2 flex items-center gap-1.5 text-xs"
+                      style={{ color: 'var(--warning)' }}
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{item.previewError}</span>
                     </div>
                   )}
                 </div>
