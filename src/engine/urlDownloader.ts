@@ -93,11 +93,30 @@ export function isLocalEndpoint(urlStr: string): boolean {
   }
 }
 
+function isAsciiHeaderSafe(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
 function authHeaders(apiKey?: string, includeJson = false): Record<string, string> {
   const h: Record<string, string> = {};
   if (includeJson) h['Content-Type'] = 'application/json';
-  if (apiKey?.trim()) h['X-API-Key'] = apiKey.trim();
+  const trimmed = apiKey?.trim();
+  // HTTP headers only support ASCII/ISO-8859-1; Unicode/Hebrew keys are sent safely via ?key=
+  if (trimmed && isAsciiHeaderSafe(trimmed)) {
+    h['X-API-Key'] = trimmed;
+  }
   return h;
+}
+
+function withAuthQuery(url: string, apiKey?: string): string {
+  const trimmed = apiKey?.trim();
+  if (!trimmed) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}key=${encodeURIComponent(trimmed)}`;
 }
 
 export const DEFAULT_CLOUD_ENDPOINT = 'https://format-factory-helper.onrender.com';
@@ -140,7 +159,7 @@ export async function pickHelperFolder(
   apiKey?: string,
 ): Promise<string | null> {
   const clean = normalizeBaseUrl(baseUrl);
-  const res = await fetch(`${clean}/pick-folder`, {
+  const res = await fetch(withAuthQuery(`${clean}/pick-folder`, apiKey), {
     method: 'POST',
     headers: authHeaders(apiKey, true),
     body: JSON.stringify({ initialDir }),
@@ -167,7 +186,7 @@ export async function startHelperDownload(
   apiKey?: string,
 ): Promise<string> {
   const clean = normalizeBaseUrl(baseUrl);
-  const res = await fetch(`${clean}/download`, {
+  const res = await fetch(withAuthQuery(`${clean}/download`, apiKey), {
     method: 'POST',
     headers: authHeaders(apiKey, true),
     body: JSON.stringify(req),
@@ -187,7 +206,7 @@ export async function pollHelperJob(
   apiKey?: string,
 ): Promise<HelperJobSnapshot> {
   const clean = normalizeBaseUrl(baseUrl);
-  const res = await fetch(`${clean}/status/${encodeURIComponent(jobId)}`, {
+  const res = await fetch(withAuthQuery(`${clean}/status/${encodeURIComponent(jobId)}`, apiKey), {
     headers: authHeaders(apiKey),
   });
   if (!res.ok) throw new Error(`Status check failed (${res.status})`);
@@ -200,7 +219,7 @@ export async function cancelHelperJob(
   apiKey?: string,
 ): Promise<void> {
   const clean = normalizeBaseUrl(baseUrl);
-  await fetch(`${clean}/cancel/${encodeURIComponent(jobId)}`, {
+  await fetch(withAuthQuery(`${clean}/cancel/${encodeURIComponent(jobId)}`, apiKey), {
     method: 'POST',
     headers: authHeaders(apiKey),
   }).catch(() => {});
