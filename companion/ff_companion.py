@@ -28,7 +28,7 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 IS_CLOUD = bool(os.environ.get("PORT")) or os.environ.get("FF_CLOUD_MODE") == "1"
 HOST = os.environ.get("FF_HELPER_HOST") or ("0.0.0.0" if IS_CLOUD else "127.0.0.1")
 PORT = int(os.environ.get("PORT") or os.environ.get("FF_HELPER_PORT") or "8787")
@@ -56,8 +56,22 @@ JOBS: dict[str, dict] = {}
 PROCS: dict[str, subprocess.Popen] = {}
 JOB_TTL_SECONDS = 30 * 60
 
+# Cached at startup so GET /health responds in <1ms without spawning subprocesses
+CACHED_YTDLP_CMD: list[str] | None = None
+CACHED_YTDLP_VERSION: str | None = None
+CACHED_FFMPEG_OK: bool = False
+CACHED_JS_RUNTIME: str | None = None
 
-def get_ytdlp_cmd() -> list[str] | None:
+
+def init_tool_cache():
+    global CACHED_YTDLP_CMD, CACHED_YTDLP_VERSION, CACHED_FFMPEG_OK, CACHED_JS_RUNTIME
+    CACHED_YTDLP_CMD = _detect_ytdlp_cmd()
+    CACHED_YTDLP_VERSION = _detect_ytdlp_version(CACHED_YTDLP_CMD)
+    CACHED_FFMPEG_OK = shutil.which("ffmpeg") is not None
+    CACHED_JS_RUNTIME = _detect_js_runtime_name()
+
+
+def _detect_ytdlp_cmd() -> list[str] | None:
     exe = shutil.which("yt-dlp")
     if exe:
         return [exe]
@@ -75,8 +89,7 @@ def get_ytdlp_cmd() -> list[str] | None:
     return None
 
 
-def get_ytdlp_version() -> str | None:
-    cmd = get_ytdlp_cmd()
+def _detect_ytdlp_version(cmd: list[str] | None) -> str | None:
     if not cmd:
         return None
     try:
@@ -88,12 +101,24 @@ def get_ytdlp_version() -> str | None:
     return None
 
 
-def get_js_runtime_name() -> str | None:
+def _detect_js_runtime_name() -> str | None:
     if shutil.which("deno"):
         return "deno"
     if shutil.which("node"):
         return "node"
     return None
+
+
+def get_ytdlp_cmd() -> list[str] | None:
+    return CACHED_YTDLP_CMD or _detect_ytdlp_cmd()
+
+
+def get_ytdlp_version() -> str | None:
+    return CACHED_YTDLP_VERSION
+
+
+def get_js_runtime_name() -> str | None:
+    return CACHED_JS_RUNTIME
 
 
 def is_youtube_url(url: str) -> bool:
@@ -213,6 +238,8 @@ def execute_ytdlp_attempt(
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env.setdefault("XDG_CACHE_HOME", os.path.join(tempfile.gettempdir(), "ff_cache"))
+    env.setdefault("DENO_DIR", os.path.join(tempfile.gettempdir(), "ff_deno_cache"))
 
     proc = subprocess.Popen(
         args,
@@ -371,6 +398,10 @@ def run_download_job(job_id: str, payload: dict):
             update_job(job_id, status="downloading", progress=4, speed="", eta="")
 
         if code != 0:
+            sys.stdout.write(
+                f"[helper] job {job_id} failed (code {code}): {' | '.join(last_lines[-5:])}\n"
+            )
+            sys.stdout.flush()
             joined_err = " ".join(last_lines)
             if "not a bot" in joined_err.lower() or "confirm you" in joined_err.lower():
                 err_msg = (
@@ -476,12 +507,15 @@ class CompanionHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, code: int, obj: dict):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self._send_cors_headers()
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self._send_cors_headers()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _read_json(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or "0")
@@ -489,6 +523,12 @@ class CompanionHandler(BaseHTTPRequestHandler):
             return {}
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self._send_cors_headers()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.end_headers()
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -508,9 +548,9 @@ class CompanionHandler(BaseHTTPRequestHandler):
                     "version": VERSION,
                     "remote": IS_CLOUD,
                     "authRequired": bool(API_KEY),
-                    "ytdlp": get_ytdlp_version(),
-                    "ffmpeg": shutil.which("ffmpeg") is not None,
-                    "jsRuntime": get_js_runtime_name(),
+                    "ytdlp": CACHED_YTDLP_VERSION,
+                    "ffmpeg": CACHED_FFMPEG_OK,
+                    "jsRuntime": CACHED_JS_RUNTIME,
                     "cookiesConfigured": bool(COOKIES_FILE),
                     "defaultDir": "" if IS_CLOUD else DEFAULT_DOWNLOAD_DIR,
                 },
@@ -629,13 +669,14 @@ class CompanionHandler(BaseHTTPRequestHandler):
 
 def main():
     os.makedirs(DEFAULT_DOWNLOAD_DIR, exist_ok=True)
+    init_tool_cache()
     if IS_CLOUD:
         threading.Thread(target=cleanup_loop, daemon=True).start()
 
     server = ThreadingHTTPServer((HOST, PORT), CompanionHandler)
-    ytdlp_ver = get_ytdlp_version() or "NOT INSTALLED"
-    ffmpeg_ok = "OK" if shutil.which("ffmpeg") else "MISSING"
-    js_rt = get_js_runtime_name() or "NONE"
+    ytdlp_ver = CACHED_YTDLP_VERSION or "NOT INSTALLED"
+    ffmpeg_ok = "OK" if CACHED_FFMPEG_OK else "MISSING"
+    js_rt = CACHED_JS_RUNTIME or "NONE"
     mode_label = "CLOUD" if IS_CLOUD else "LOCAL"
     print("=" * 60)
     print(f"  Format Factory Web — Download Helper v{VERSION} ({mode_label})")
