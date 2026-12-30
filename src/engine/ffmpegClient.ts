@@ -41,6 +41,7 @@ export interface JoinSettings {
   mode: JoinMode;
   gapSeconds: number;
   crossfadeSeconds: number;
+  trackDurations?: (number | null)[];
 }
 
 export interface ConversionResult {
@@ -50,11 +51,24 @@ export interface ConversionResult {
   size: number;
 }
 
-const CORE_VERSION = '0.12.6';
-const CDN_BASES = [
-  `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`,
-  `https://unpkg.com/@ffmpeg/core@${CORE_VERSION}/dist/esm`,
-];
+const CORE_VERSION = '0.12.10';
+
+function getCoreBases(): string[] {
+  const bases: string[] = [];
+  if (typeof window !== 'undefined') {
+    try {
+      const localBase = new URL('./ffmpeg', window.location.href).href.replace(/\/+$/, '');
+      bases.push(localBase);
+    } catch {
+      // ignore invalid location
+    }
+  }
+  bases.push(
+    `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/esm`,
+    `https://unpkg.com/@ffmpeg/core@${CORE_VERSION}/dist/esm`,
+  );
+  return bases;
+}
 
 class FFmpegEngine {
   private ffmpeg: FFmpeg | null = null;
@@ -105,7 +119,7 @@ class FFmpegEngine {
       });
 
       let lastErr: unknown = null;
-      for (const base of CDN_BASES) {
+      for (const base of getCoreBases()) {
         try {
           const coreURL = await toBlobURL(`${base}/ffmpeg-core.js`, 'text/javascript');
           const wasmURL = await toBlobURL(`${base}/ffmpeg-core.wasm`, 'application/wasm');
@@ -141,6 +155,24 @@ class FFmpegEngine {
     this.setStatus('idle');
   }
 
+  private async execWithRecovery(ffmpeg: FFmpeg, args: string[]): Promise<number> {
+    try {
+      const code = await ffmpeg.exec(args);
+      if (code !== 0) {
+        const joined = this.lastLogs.slice(-6).join(' ');
+        if (/RuntimeError|memory access out of bounds|Aborted\(/i.test(joined)) {
+          // A fatal abort can leave the Emscripten heap unhealthy for future runs
+          this.abortAndReset();
+        }
+      }
+      return code;
+    } catch (err) {
+      // Fatal WASM RuntimeError / terminated worker — reset engine so future jobs succeed
+      this.abortAndReset();
+      throw err;
+    }
+  }
+
   private buildCodecArgs(
     format: AudioFormatId,
     bitrate: string,
@@ -150,16 +182,24 @@ class FFmpegEngine {
     const spec = FORMAT_MAP[format];
     const args: string[] = ['-c:a', spec.codec];
 
+    // FFmpeg's built-in native Opus encoder avoids libopus WASM memory crashes
+    // and strictly requires 48000 Hz + -strict -2
+    if (format === 'opus') {
+      args.push('-strict', '-2');
+    }
+
     if (!spec.lossless && bitrate) {
       args.push('-b:a', bitrate);
     }
 
-    // Opus strictly requires 8000, 12000, 16000, 24000, or 48000 Hz
     if (format === 'opus') {
-      const validOpusRates = new Set(['8000', '12000', '16000', '24000', '48000']);
-      const targetRate =
-        sampleRate !== 'original' && validOpusRates.has(sampleRate) ? sampleRate : '48000';
-      args.push('-ar', targetRate);
+      args.push('-ar', '48000');
+    } else if (format === 'ac3') {
+      // AC3 strictly supports 32000, 44100, or 48000 Hz
+      const validAc3Rates = new Set(['32000', '44100', '48000']);
+      if (sampleRate !== 'original') {
+        args.push('-ar', validAc3Rates.has(sampleRate) ? sampleRate : '44100');
+      }
     } else if (sampleRate !== 'original') {
       args.push('-ar', sampleRate);
     }
@@ -228,13 +268,29 @@ class FFmpegEngine {
 
       args.push('-y', outName);
 
-      const exitCode = await ffmpeg.exec(args);
+      let exitCode = await this.execWithRecovery(ffmpeg, args);
+
+      // If AC3 failed because the source file itself had an unsupported sample rate (e.g. 22050 Hz)
+      if (
+        exitCode !== 0 &&
+        settings.format === 'ac3' &&
+        settings.sampleRate === 'original' &&
+        this.lastLogs.some((l) => /Specified sample rate .* is not supported/i.test(l))
+      ) {
+        const freshFfmpeg = await this.ensureLoaded();
+        await freshFfmpeg.writeFile(inName, await fetchFile(file));
+        const retryArgs = args.slice(0, -2).concat(['-ar', '44100', '-y', outName]);
+        this.lastLogs = [];
+        exitCode = await this.execWithRecovery(freshFfmpeg, retryArgs);
+      }
+
       if (exitCode !== 0) {
         const tail = this.lastLogs.slice(-5).join(' | ');
         throw new Error(`FFmpeg conversion failed (code ${exitCode}): ${tail}`);
       }
 
-      const data = await ffmpeg.readFile(outName);
+      const activeFfmpeg = this.ffmpeg ?? ffmpeg;
+      const data = await activeFfmpeg.readFile(outName);
       const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new TextEncoder().encode(data);
       const blob = new Blob([bytes.buffer], { type: spec.mime });
       const url = URL.createObjectURL(blob);
@@ -244,8 +300,52 @@ class FFmpegEngine {
       return { blob, url, fileName, size: blob.size };
     } finally {
       this.progressHandler = null;
-      await this.safeDelete(ffmpeg, inName);
-      await this.safeDelete(ffmpeg, outName);
+      const activeFfmpeg = this.ffmpeg;
+      if (activeFfmpeg) {
+        await this.safeDelete(activeFfmpeg, inName);
+        await this.safeDelete(activeFfmpeg, outName);
+      }
+    }
+  }
+
+  async createPreviewUrl(input: Blob | File, fileName: string): Promise<string> {
+    const ffmpeg = await this.ensureLoaded();
+    const inExt = getFileExtension(fileName) || 'bin';
+    const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const inName = `prev_in_${uid}.${inExt}`;
+    const outName = `prev_out_${uid}.mp3`;
+    this.lastLogs = [];
+
+    try {
+      await ffmpeg.writeFile(inName, await fetchFile(input));
+      const exitCode = await this.execWithRecovery(ffmpeg, [
+        '-i',
+        inName,
+        '-vn',
+        '-c:a',
+        'libmp3lame',
+        '-b:a',
+        '128k',
+        '-ar',
+        '44100',
+        '-y',
+        outName,
+      ]);
+      if (exitCode !== 0) {
+        const tail = this.lastLogs.slice(-4).join(' | ');
+        throw new Error(`Preview transcode failed: ${tail}`);
+      }
+      const activeFfmpeg = this.ffmpeg ?? ffmpeg;
+      const data = await activeFfmpeg.readFile(outName);
+      const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new TextEncoder().encode(data);
+      const blob = new Blob([bytes.buffer], { type: 'audio/mpeg' });
+      return URL.createObjectURL(blob);
+    } finally {
+      const activeFfmpeg = this.ffmpeg;
+      if (activeFfmpeg) {
+        await this.safeDelete(activeFfmpeg, inName);
+        await this.safeDelete(activeFfmpeg, outName);
+      }
     }
   }
 
@@ -295,13 +395,14 @@ class FFmpegEngine {
       args.push(...this.buildCodecArgs(settings.format, settings.bitrate, 'original', 'original'));
       args.push('-y', outName);
 
-      const exitCode = await ffmpeg.exec(args);
+      const exitCode = await this.execWithRecovery(ffmpeg, args);
       if (exitCode !== 0) {
         const tail = this.lastLogs.slice(-5).join(' | ');
         throw new Error(`FFmpeg cut failed (code ${exitCode}): ${tail}`);
       }
 
-      const data = await ffmpeg.readFile(outName);
+      const activeFfmpeg = this.ffmpeg ?? ffmpeg;
+      const data = await activeFfmpeg.readFile(outName);
       const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new TextEncoder().encode(data);
       const blob = new Blob([bytes.buffer], { type: spec.mime });
       const url = URL.createObjectURL(blob);
@@ -311,8 +412,11 @@ class FFmpegEngine {
       return { blob, url, fileName, size: blob.size };
     } finally {
       this.progressHandler = null;
-      await this.safeDelete(ffmpeg, inName);
-      await this.safeDelete(ffmpeg, outName);
+      const activeFfmpeg = this.ffmpeg;
+      if (activeFfmpeg) {
+        await this.safeDelete(activeFfmpeg, inName);
+        await this.safeDelete(activeFfmpeg, outName);
+      }
     }
   }
 
@@ -352,8 +456,21 @@ class FFmpegEngine {
         );
       }
 
-      if (settings.mode === 'crossfade' && settings.crossfadeSeconds > 0) {
-        const d = settings.crossfadeSeconds.toFixed(2);
+      let effectiveCrossfade = settings.crossfadeSeconds;
+      if (settings.mode === 'crossfade' && settings.trackDurations?.length) {
+        const knownDurs = settings.trackDurations.filter(
+          (d): d is number => typeof d === 'number' && Number.isFinite(d) && d > 0,
+        );
+        if (knownDurs.length > 0) {
+          const minDur = Math.min(...knownDurs);
+          // Clamp crossfade strictly below half of the shortest track so acrossfade never outputs empty audio
+          const maxSafe = Math.max(0, Math.min(settings.crossfadeSeconds, minDur * 0.45));
+          effectiveCrossfade = maxSafe >= 0.1 ? Number(maxSafe.toFixed(2)) : 0;
+        }
+      }
+
+      if (settings.mode === 'crossfade' && effectiveCrossfade > 0) {
+        const d = effectiveCrossfade.toFixed(2);
         let prevLabel = 'a0';
         for (let i = 1; i < files.length; i++) {
           const outLabel = i === files.length - 1 ? 'out' : `cf${i}`;
@@ -389,14 +506,20 @@ class FFmpegEngine {
       );
       args.push('-y', outName);
 
-      const exitCode = await ffmpeg.exec(args);
+      const exitCode = await this.execWithRecovery(ffmpeg, args);
       if (exitCode !== 0) {
         const tail = this.lastLogs.slice(-5).join(' | ');
         throw new Error(`FFmpeg join failed (code ${exitCode}): ${tail}`);
       }
 
-      const data = await ffmpeg.readFile(outName);
+      const activeFfmpeg = this.ffmpeg ?? ffmpeg;
+      const data = await activeFfmpeg.readFile(outName);
       const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new TextEncoder().encode(data);
+      if (bytes.byteLength < 1024) {
+        throw new Error(
+          'Merged output was empty — one of the tracks may be too short for the selected crossfade duration.',
+        );
+      }
       const blob = new Blob([bytes.buffer], { type: spec.mime });
       const url = URL.createObjectURL(blob);
       const safeBase = (settings.outputName.trim() || 'merged-audio').replace(
@@ -409,10 +532,13 @@ class FFmpegEngine {
       return { blob, url, fileName, size: blob.size };
     } finally {
       this.progressHandler = null;
-      for (const name of inNames) {
-        await this.safeDelete(ffmpeg, name);
+      const activeFfmpeg = this.ffmpeg;
+      if (activeFfmpeg) {
+        for (const name of inNames) {
+          await this.safeDelete(activeFfmpeg, name);
+        }
+        await this.safeDelete(activeFfmpeg, outName);
       }
-      await this.safeDelete(ffmpeg, outName);
     }
   }
 

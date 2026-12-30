@@ -66,6 +66,10 @@ export const translations = {
     remove: 'הסר',
     preview: 'האזן',
     stopPreview: 'עצור',
+    previewLoading: 'מכין האזנה...',
+    previewBusy: 'המתן לסיום ההמרה כדי להאזין לפורמט זה',
+    previewFailed: 'לא ניתן לנגן פורמט זה ישירות בדפדפן',
+    advancedActive: 'פעיל',
 
     // Cutter
     cutterTitle: 'חיתוך אודיו ויצירת רינגטון',
@@ -113,6 +117,7 @@ export const translations = {
     merging: 'מאחד...',
     needTwoFiles: 'הוסף לפחות 2 קבצים כדי לאחד אותם.',
     mergeResultReady: 'הקובץ המאוחד מוכן להורדה!',
+    crossfadeClamped: 'משך המיזוג ארוך מרצועה קצרה — יותאם אוטומטית כדי למנוע קובץ ריק.',
 
     // Footer
     footerNote: 'רץ 100% בדפדפן באמצעות FFmpeg WebAssembly • קוד פתוח ב-GitHub Pages',
@@ -173,7 +178,9 @@ export const translations = {
     urlStatusDone: 'נשמר',
     urlStatusCancelled: 'בוטל',
     urlSavedTo: 'נשמר ב:',
-    urlNeedsHelperErr: 'קישור זה דורש את העוזר המקומי (yt-dlp) בגלל חסימת CORS של הדפדפן. הפעל את start-helper.bat ונסה שוב.',
+    urlNeedsHelperErr: 'קישור זה דורש שרת ענן או עוזר מקומי (yt-dlp) בגלל חסימת CORS של הדפדפן.',
+    urlYtBotBlocked: 'YouTube חסם את כתובת השרת בענן (זיהוי בוט). יש להגדיר YT_COOKIES_B64 בהגדרות Render או להריץ את העוזר המקומי.',
+    urlCorsBlocked: 'האתר חוסם הורדה ישירה מהדפדפן (CORS). חבר את שרת הענן או העוזר המקומי ונסה שוב.',
     urlDownloadCopy: 'הורד עותק',
   },
   en: {
@@ -241,6 +248,10 @@ export const translations = {
     remove: 'Remove',
     preview: 'Listen',
     stopPreview: 'Stop',
+    previewLoading: 'Preparing...',
+    previewBusy: 'Wait for conversion to finish before previewing this format',
+    previewFailed: 'Browser cannot play this format directly',
+    advancedActive: 'Active',
 
     // Cutter
     cutterTitle: 'Audio Cutter & Ringtone Maker',
@@ -288,6 +299,7 @@ export const translations = {
     merging: 'Merging...',
     needTwoFiles: 'Add at least 2 files to merge them.',
     mergeResultReady: 'Merged audio is ready to download!',
+    crossfadeClamped: 'Crossfade exceeds the shortest track — it will auto-clamp to prevent an empty file.',
 
     // Footer
     footerNote: 'Powered 100% locally by FFmpeg WebAssembly • Open Source on GitHub Pages',
@@ -348,7 +360,9 @@ export const translations = {
     urlStatusDone: 'Saved',
     urlStatusCancelled: 'Cancelled',
     urlSavedTo: 'Saved to:',
-    urlNeedsHelperErr: 'This URL requires the Local Helper (yt-dlp) due to browser CORS restrictions. Start start-helper.bat and retry.',
+    urlNeedsHelperErr: 'This URL requires the Cloud Server or Local Helper (yt-dlp) due to browser CORS restrictions.',
+    urlYtBotBlocked: 'YouTube blocked the cloud server IP (bot verification). Configure YT_COOKIES_B64 on Render or use the Local Helper.',
+    urlCorsBlocked: 'This site blocks direct browser fetches (CORS). Connect the Cloud Server or Local Helper and retry.',
     urlDownloadCopy: 'Download Copy',
   },
 } as const;
