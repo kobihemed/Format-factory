@@ -2,14 +2,27 @@ export type AudioFormatId =
   | 'mp3'
   | 'wav'
   | 'm4a'
+  | 'm4r'
   | 'flac'
+  | 'alac'
   | 'ogg'
   | 'opus'
   | 'aiff'
+  | 'caf'
   | 'ac3'
-  | 'wma';
+  | 'wma'
+  | 'mp2'
+  | 'mka';
 
-export type QualityPresetId = 'lossless' | 'high' | 'balanced' | 'compact' | 'voice';
+export type VideoFormatId = 'mp4' | 'webm' | 'mkv' | 'mov' | 'avi' | 'gif';
+
+export type QualityPresetId =
+  | 'lossless'
+  | 'high'
+  | 'balanced'
+  | 'compact'
+  | 'voice'
+  | 'whatsapp';
 
 export interface AudioFormatSpec {
   id: AudioFormatId;
@@ -18,6 +31,7 @@ export interface AudioFormatSpec {
   mime: string;
   codec: string;
   lossless: boolean;
+  browserPlayable: boolean;
   defaultBitrate: string;
   category: 'popular' | 'lossless' | 'extra';
   accentColor: string;
@@ -33,6 +47,7 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/mpeg',
     codec: 'libmp3lame',
     lossless: false,
+    browserPlayable: true,
     defaultBitrate: '192k',
     category: 'popular',
     accentColor: '#ef4444',
@@ -46,6 +61,7 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/wav',
     codec: 'pcm_s16le',
     lossless: true,
+    browserPlayable: true,
     defaultBitrate: '',
     category: 'lossless',
     accentColor: '#2563eb',
@@ -59,11 +75,26 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/mp4',
     codec: 'aac',
     lossless: false,
+    browserPlayable: true,
     defaultBitrate: '192k',
     category: 'popular',
     accentColor: '#8b5cf6',
     descHe: 'איכות גבוהה יותר מ-MP3 באותו גודל (Apple/Web)',
     descEn: 'Better quality than MP3 at the same size',
+  },
+  {
+    id: 'm4r',
+    label: 'M4R (iPhone)',
+    ext: 'm4r',
+    mime: 'audio/mp4',
+    codec: 'aac',
+    lossless: false,
+    browserPlayable: true,
+    defaultBitrate: '192k',
+    category: 'popular',
+    accentColor: '#111827',
+    descHe: 'רינגטון מוכן ל-iPhone (עד 40 שנ׳, AAC/iPod)',
+    descEn: 'iPhone ringtone format (auto-capped at 40s)',
   },
   {
     id: 'flac',
@@ -72,11 +103,26 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/flac',
     codec: 'flac',
     lossless: true,
+    browserPlayable: true,
     defaultBitrate: '',
     category: 'lossless',
     accentColor: '#059669',
     descHe: 'דחיסה ללא איבוד איכות (Lossless)',
     descEn: 'Lossless compression with zero quality loss',
+  },
+  {
+    id: 'alac',
+    label: 'ALAC (Apple)',
+    ext: 'm4a',
+    mime: 'audio/mp4',
+    codec: 'alac',
+    lossless: true,
+    browserPlayable: false,
+    defaultBitrate: '',
+    category: 'lossless',
+    accentColor: '#334155',
+    descHe: 'Apple Lossless בתוך M4A — איכות מקור לאייפון ו-Mac',
+    descEn: 'Apple Lossless (M4A) — studio lossless for Apple',
   },
   {
     id: 'ogg',
@@ -85,6 +131,7 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/ogg',
     codec: 'libvorbis',
     lossless: false,
+    browserPlayable: true,
     defaultBitrate: '192k',
     category: 'popular',
     accentColor: '#ea580c',
@@ -95,13 +142,14 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     id: 'opus',
     label: 'OPUS',
     ext: 'opus',
-    mime: 'audio/opus',
-    codec: 'libopus',
+    mime: 'audio/ogg; codecs=opus',
+    codec: 'opus',
     lossless: false,
+    browserPlayable: true,
     defaultBitrate: '128k',
     category: 'popular',
     accentColor: '#0891b2',
-    descHe: 'דחיסה מודרנית מעולה לדיבור ומוזיקה במשקל קטן',
+    descHe: 'דחיסה מודרנית מעולה לדיבור, פודקאסט ווואטסאפ',
     descEn: 'Modern codec with top quality at low bitrates',
   },
   {
@@ -111,11 +159,26 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/aiff',
     codec: 'pcm_s16be',
     lossless: true,
+    browserPlayable: false,
     defaultBitrate: '',
     category: 'lossless',
     accentColor: '#4f46e5',
     descHe: 'פורמט לא דחוס סטנדרטי ל-Mac ועריכת אודיו',
     descEn: 'Uncompressed Apple/studio PCM audio',
+  },
+  {
+    id: 'caf',
+    label: 'CAF (Apple)',
+    ext: 'caf',
+    mime: 'audio/x-caf',
+    codec: 'pcm_s16be',
+    lossless: true,
+    browserPlayable: false,
+    defaultBitrate: '',
+    category: 'lossless',
+    accentColor: '#6366f1',
+    descHe: 'Core Audio Format לאולפני Apple ו-GarageBand',
+    descEn: 'Apple Core Audio studio PCM format',
   },
   {
     id: 'ac3',
@@ -124,6 +187,7 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/ac3',
     codec: 'ac3',
     lossless: false,
+    browserPlayable: false,
     defaultBitrate: '256k',
     category: 'extra',
     accentColor: '#d97706',
@@ -137,11 +201,40 @@ export const AUDIO_FORMATS: AudioFormatSpec[] = [
     mime: 'audio/x-ms-wma',
     codec: 'wmav2',
     lossless: false,
+    browserPlayable: false,
     defaultBitrate: '192k',
     category: 'extra',
     accentColor: '#0284c7',
     descHe: 'פורמט Windows Media Audio קלאסי',
     descEn: 'Classic Windows Media Audio format',
+  },
+  {
+    id: 'mp2',
+    label: 'MP2',
+    ext: 'mp2',
+    mime: 'audio/mpeg',
+    codec: 'mp2',
+    lossless: false,
+    browserPlayable: false,
+    defaultBitrate: '192k',
+    category: 'extra',
+    accentColor: '#be123c',
+    descHe: 'פורמט שידור רדיו וטלוויזיה (MPEG Layer II)',
+    descEn: 'Broadcast MPEG Audio Layer II format',
+  },
+  {
+    id: 'mka',
+    label: 'MKA',
+    ext: 'mka',
+    mime: 'audio/x-matroska',
+    codec: 'aac',
+    lossless: false,
+    browserPlayable: false,
+    defaultBitrate: '192k',
+    category: 'extra',
+    accentColor: '#0f766e',
+    descHe: 'מעטפת Matroska Audio גמישה לארכיון ומדיה',
+    descEn: 'Flexible Matroska Audio container',
   },
 ];
 
@@ -151,6 +244,98 @@ export const FORMAT_MAP: Record<AudioFormatId, AudioFormatSpec> = AUDIO_FORMATS.
     return acc;
   },
   {} as Record<AudioFormatId, AudioFormatSpec>,
+);
+
+export interface VideoFormatSpec {
+  id: VideoFormatId;
+  label: string;
+  ext: string;
+  mime: string;
+  browserPlayable: boolean;
+  isGif?: boolean;
+  accentColor: string;
+  badgeHe?: string;
+  badgeEn?: string;
+  descHe: string;
+  descEn: string;
+}
+
+export const VIDEO_FORMATS: VideoFormatSpec[] = [
+  {
+    id: 'mp4',
+    label: 'MP4 (H.264)',
+    ext: 'mp4',
+    mime: 'video/mp4',
+    browserPlayable: true,
+    accentColor: '#2563eb',
+    badgeHe: 'הכי מומלץ',
+    badgeEn: 'Universal',
+    descHe: 'תאימות 100% לוואטסאפ, אייפון, אנדרואיד ו-Windows',
+    descEn: '100% compatible with WhatsApp, iPhone, Android & PC',
+  },
+  {
+    id: 'webm',
+    label: 'WEBM',
+    ext: 'webm',
+    mime: 'video/webm',
+    browserPlayable: true,
+    accentColor: '#059669',
+    badgeHe: 'לווב',
+    badgeEn: 'Web',
+    descHe: 'פורמט וידאו פתוח וקל לאתרים ודפדפנים (VP8)',
+    descEn: 'Open-source lightweight web video format (VP8)',
+  },
+  {
+    id: 'mkv',
+    label: 'MKV',
+    ext: 'mkv',
+    mime: 'video/x-matroska',
+    browserPlayable: false,
+    accentColor: '#7c3aed',
+    descHe: 'מעטפת Matroska איכותית לסרטים ונגנים (VLC)',
+    descEn: 'High-quality Matroska container for media players',
+  },
+  {
+    id: 'mov',
+    label: 'MOV (Apple)',
+    ext: 'mov',
+    mime: 'video/quicktime',
+    browserPlayable: true,
+    accentColor: '#0f172a',
+    descHe: 'פורמט QuickTime סטנדרטי ל-Mac, iPhone ועריכה',
+    descEn: 'Standard QuickTime format for Mac, iPhone & editing',
+  },
+  {
+    id: 'avi',
+    label: 'AVI',
+    ext: 'avi',
+    mime: 'video/x-msvideo',
+    browserPlayable: false,
+    accentColor: '#d97706',
+    descHe: 'פורמט Windows קלאסי לנגנים ומסכים ישנים',
+    descEn: 'Classic Windows video format for legacy players',
+  },
+  {
+    id: 'gif',
+    label: 'GIF מונפש',
+    ext: 'gif',
+    mime: 'image/gif',
+    browserPlayable: true,
+    isGif: true,
+    accentColor: '#db2777',
+    badgeHe: 'אנימציה',
+    badgeEn: 'Animated',
+    descHe: 'הפיכת קטע וידאו לאנימציית GIF איכותית לשיתוף',
+    descEn: 'Turn any video clip into a sharp animated GIF',
+  },
+];
+
+export const VIDEO_FORMAT_MAP: Record<VideoFormatId, VideoFormatSpec> = VIDEO_FORMATS.reduce(
+  (acc, item) => {
+    acc[item.id] = item;
+    return acc;
+  },
+  {} as Record<VideoFormatId, VideoFormatSpec>,
 );
 
 export interface QualityPreset {
@@ -202,7 +387,7 @@ export const QUALITY_PRESETS: QualityPreset[] = [
   },
 ];
 
-export const BITRATE_OPTIONS = ['64k', '96k', '128k', '160k', '192k', '256k', '320k'];
+export const BITRATE_OPTIONS = ['48k', '64k', '96k', '128k', '160k', '192k', '256k', '320k'];
 export const SAMPLE_RATE_OPTIONS = [
   { value: 'original', labelHe: 'מקורי', labelEn: 'Original' },
   { value: '48000', labelHe: '48,000 Hz (וידאו / אולפן)', labelEn: '48,000 Hz (Studio)' },
