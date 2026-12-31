@@ -187,6 +187,45 @@ async function decodeViaImgElement(blob: Blob): Promise<DecodedImage> {
   }
 }
 
+async function decodeSvgFile(file: File): Promise<DecodedImage> {
+  // Parse explicit width/height or viewBox so viewBox-only SVGs render at true dimensions (not 150px fallback)
+  let explicitW: number | null = null;
+  let explicitH: number | null = null;
+  try {
+    const svgText = await file.text();
+    const openTagMatch = svgText.match(/<svg\b[^>]*>/i);
+    if (openTagMatch) {
+      const tag = openTagMatch[0];
+      const wMatch = tag.match(/\bwidth\s*=\s*["']\s*([\d.]+)\s*(?:px)?\s*["']/i);
+      const hMatch = tag.match(/\bheight\s*=\s*["']\s*([\d.]+)\s*(?:px)?\s*["']/i);
+      if (wMatch && hMatch) {
+        explicitW = Math.round(Number(wMatch[1]));
+        explicitH = Math.round(Number(hMatch[1]));
+      } else {
+        const vbMatch = tag.match(
+          /\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i,
+        );
+        if (vbMatch) {
+          explicitW = Math.round(Number(vbMatch[1]));
+          explicitH = Math.round(Number(vbMatch[2]));
+        }
+      }
+    }
+  } catch {
+    // fall back to img intrinsic sizing
+  }
+
+  const decoded = await decodeViaImgElement(file);
+  if (explicitW && explicitH && explicitW > 0 && explicitH > 0) {
+    return {
+      ...decoded,
+      width: explicitW,
+      height: explicitH,
+    };
+  }
+  return decoded;
+}
+
 async function decodeImageFile(file: File, forceHeic: boolean): Promise<DecodedImage> {
   const isHeic = forceHeic || (await detectAppleHeic(file));
 
@@ -208,7 +247,7 @@ async function decodeImageFile(file: File, forceHeic: boolean): Promise<DecodedI
 
   const ext = getFileExtension(file.name);
   if (ext === 'svg' || file.type === 'image/svg+xml') {
-    return decodeViaImgElement(file);
+    return decodeSvgFile(file);
   }
 
   if (typeof createImageBitmap === 'function') {
@@ -460,9 +499,7 @@ export async function convertImageFile(
     } else if (settings.format === 'avif') {
       const ok = await checkAvifEncodeSupport();
       if (!ok) {
-        throw new Error(
-          'This browser does not support AVIF encoding yet. Try WEBP or JPG instead.',
-        );
+        throw new Error('AVIF_UNSUPPORTED');
       }
       outBlob = await canvasToBlob(canvas, 'image/avif', q);
     } else {
