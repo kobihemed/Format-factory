@@ -91,24 +91,39 @@ export function ImageConverterTab({ lang }: ImageConverterTabProps) {
     meta: string;
   } | null>(null);
 
+  const queueRef = useRef<ImageQueueItem[]>(queue);
+  queueRef.current = queue;
+
   const currentSpec = IMAGE_FORMAT_MAP[selectedFormat];
   const dirPickerSupported = isDirectoryPickerSupported();
   const ArrowIcon = lang === 'he' ? ArrowLeft : ArrowRight;
 
   useEffect(() => {
     return () => {
-      queue.forEach((item) => {
+      queueRef.current.forEach((item) => {
         if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
         if (item.result?.url) URL.revokeObjectURL(item.result.url);
       });
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!previewModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewModal(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewModal]);
 
   const handleSelectFormat = (fmt: ImageFormatId) => {
     setSelectedFormat(fmt);
     setQueue((prev) =>
-      prev.map((q) => (q.status === 'pending' ? { ...q, targetFormat: fmt } : q)),
+      prev.map((q) =>
+        q.status === 'pending' || q.status === 'error'
+          ? { ...q, status: 'pending', targetFormat: fmt, error: undefined }
+          : q,
+      ),
     );
   };
 
@@ -279,6 +294,9 @@ export function ImageConverterTab({ lang }: ImageConverterTabProps) {
           ),
         );
       } catch (err) {
+        const rawErr = err instanceof Error ? err.message : String(err);
+        const friendlyErr =
+          rawErr === 'AVIF_UNSUPPORTED' ? t.imgAvifUnsupported : rawErr;
         setQueue((prev) =>
           prev.map((q) =>
             q.id === item.id
@@ -286,7 +304,7 @@ export function ImageConverterTab({ lang }: ImageConverterTabProps) {
                   ...q,
                   status: 'error',
                   progress: 0,
-                  error: err instanceof Error ? err.message : String(err),
+                  error: friendlyErr,
                 }
               : q,
           ),

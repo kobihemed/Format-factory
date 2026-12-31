@@ -51,6 +51,8 @@ interface QueueItem {
   status: 'pending' | 'converting' | 'done' | 'error';
   progress: number;
   result?: ConversionResult;
+  previewUrl?: string;
+  previewError?: string;
   error?: string;
 }
 
@@ -71,6 +73,10 @@ export function ConverterTab({ lang }: ConverterTabProps) {
   const [channels, setChannels] = useState<'original' | '1' | '2'>('original');
   const [volume, setVolume] = useState(100);
   const [normalize, setNormalize] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [pitchSemitones, setPitchSemitones] = useState(0);
+  const [trimSilence, setTrimSilence] = useState(false);
+  const [whatsappVoice, setWhatsappVoice] = useState(false);
   const [metaTitle, setMetaTitle] = useState('');
   const [metaArtist, setMetaArtist] = useState('');
   const [metaAlbum, setMetaAlbum] = useState('');
@@ -81,6 +87,9 @@ export function ConverterTab({ lang }: ConverterTabProps) {
   const [isRunning, setIsRunning] = useState(false);
   const [isZipping, setIsZipping] = useState(false);
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
+  const queueRef = useRef<QueueItem[]>(queue);
+  queueRef.current = queue;
 
   const currentSpec = FORMAT_MAP[selectedFormat];
 
@@ -89,29 +98,73 @@ export function ConverterTab({ lang }: ConverterTabProps) {
       if (previewAudioRef.current) {
         previewAudioRef.current.pause();
       }
+      queueRef.current.forEach((q) => {
+        if (q.result?.url) URL.revokeObjectURL(q.result.url);
+        if (q.previewUrl) URL.revokeObjectURL(q.previewUrl);
+      });
     };
   }, []);
 
   const handleSelectFormat = (fmt: AudioFormatId) => {
+    setWhatsappVoice(false);
     setSelectedFormat(fmt);
     const spec = FORMAT_MAP[fmt];
     if (!spec.lossless && spec.defaultBitrate) {
       setBitrate(spec.defaultBitrate);
     }
-    // Update pending items to the newly picked target format
+    if (spec.lossless && sampleRate === '22050') {
+      setSampleRate('original');
+    } else if (fmt === 'ac3' && sampleRate === '22050') {
+      setSampleRate('44100');
+    } else if (fmt === 'opus' && sampleRate !== 'original' && sampleRate !== '48000') {
+      setSampleRate('48000');
+    }
     setQueue((prev) =>
       prev.map((item) =>
-        item.status === 'pending' ? { ...item, targetFormat: fmt } : item,
+        item.status === 'pending' || item.status === 'error'
+          ? { ...item, status: 'pending', targetFormat: fmt, error: undefined }
+          : item,
       ),
     );
   };
 
   const handleSelectPreset = (presetId: QualityPresetId) => {
+    setWhatsappVoice(false);
     setSelectedPreset(presetId);
     const preset = QUALITY_PRESETS.find((p) => p.id === presetId);
     if (preset) {
       setBitrate(preset.bitrate);
-      setSampleRate(preset.sampleRate);
+      if (selectedFormat === 'ac3' && preset.sampleRate === '22050') {
+        setSampleRate('44100');
+      } else if (selectedFormat === 'opus' && preset.sampleRate !== 'original') {
+        setSampleRate('48000');
+      } else {
+        setSampleRate(preset.sampleRate);
+      }
+    }
+  };
+
+  const handleToggleWhatsappVoice = () => {
+    const next = !whatsappVoice;
+    setWhatsappVoice(next);
+    if (next) {
+      setSelectedFormat('opus');
+      setSelectedPreset('whatsapp');
+      setBitrate('48k');
+      setSampleRate('48000');
+      setChannels('1');
+      setQueue((prev) =>
+        prev.map((item) =>
+          item.status === 'pending' || item.status === 'error'
+            ? { ...item, status: 'pending', targetFormat: 'opus', error: undefined }
+            : item,
+        ),
+      );
+    } else {
+      setSelectedPreset('balanced');
+      setBitrate('192k');
+      setSampleRate('original');
+      setChannels('original');
     }
   };
 
@@ -153,6 +206,9 @@ export function ConverterTab({ lang }: ConverterTabProps) {
       if (target?.result?.url) {
         URL.revokeObjectURL(target.result.url);
       }
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
       return prev.filter((q) => q.id !== id);
     });
   };
@@ -163,6 +219,7 @@ export function ConverterTab({ lang }: ConverterTabProps) {
     setPlayingId(null);
     queue.forEach((q) => {
       if (q.result?.url) URL.revokeObjectURL(q.result.url);
+      if (q.previewUrl) URL.revokeObjectURL(q.previewUrl);
     });
     setQueue([]);
   };
@@ -176,6 +233,7 @@ export function ConverterTab({ lang }: ConverterTabProps) {
               status: 'pending',
               progress: 0,
               error: undefined,
+              previewError: undefined,
               targetFormat: selectedFormat,
             }
           : q,
@@ -183,7 +241,7 @@ export function ConverterTab({ lang }: ConverterTabProps) {
     );
   };
 
-  const togglePreview = (item: QueueItem) => {
+  const togglePreview = async (item: QueueItem) => {
     if (!item.result?.url) return;
     if (playingId === item.id) {
       previewAudioRef.current?.pause();
@@ -192,12 +250,60 @@ export function ConverterTab({ lang }: ConverterTabProps) {
     }
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
+      setPlayingId(null);
     }
-    const audio = new Audio(item.result.url);
+
+    const spec = FORMAT_MAP[item.targetFormat];
+    let playUrl = item.previewUrl || item.result.url;
+
+    if (!spec.browserPlayable && !item.previewUrl) {
+      if (isRunning) {
+        setQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, previewError: t.previewBusy } : q)),
+        );
+        return;
+      }
+      setLoadingPreviewId(item.id);
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, previewError: undefined } : q)),
+      );
+      try {
+        playUrl = await ffmpegEngine.createPreviewUrl(item.result.blob, item.result.fileName);
+        setQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, previewUrl: playUrl } : q)),
+        );
+      } catch {
+        setLoadingPreviewId(null);
+        setQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, previewError: t.previewFailed } : q)),
+        );
+        return;
+      } finally {
+        setLoadingPreviewId(null);
+      }
+    }
+
+    const audio = new Audio(playUrl);
     audio.onended = () => setPlayingId(null);
-    audio.play().catch(() => setPlayingId(null));
+    audio.onerror = () => {
+      setPlayingId(null);
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, previewError: t.previewFailed } : q)),
+      );
+    };
     previewAudioRef.current = audio;
-    setPlayingId(item.id);
+    try {
+      await audio.play();
+      setPlayingId(item.id);
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, previewError: undefined } : q)),
+      );
+    } catch {
+      setPlayingId(null);
+      setQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, previewError: t.previewFailed } : q)),
+      );
+    }
   };
 
   const handleConvertAll = async () => {
@@ -225,6 +331,10 @@ export function ConverterTab({ lang }: ConverterTabProps) {
         channels,
         volume,
         normalize,
+        speed,
+        pitchSemitones,
+        trimSilence,
+        whatsappVoice,
         metadata: {
           title: metaTitle,
           artist: metaArtist,
@@ -280,6 +390,11 @@ export function ConverterTab({ lang }: ConverterTabProps) {
   const handleStop = () => {
     stopFlagRef.current = true;
     ffmpegEngine.abortAndReset();
+    setQueue((prev) =>
+      prev.map((q) =>
+        q.status === 'converting' ? { ...q, status: 'pending', progress: 0 } : q,
+      ),
+    );
     setIsRunning(false);
   };
 
@@ -437,7 +552,7 @@ export function ConverterTab({ lang }: ConverterTabProps) {
               ref={fileInputRef}
               type="file"
               multiple
-              accept="audio/*,video/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.wma,.aiff,.ac3,.mp4,.mkv,.webm,.mov,.avi"
+              accept="audio/*,video/*,.mp3,.wav,.flac,.m4a,.m4r,.aac,.ogg,.opus,.wma,.aiff,.ac3,.caf,.mp2,.mka,.mp4,.mkv,.webm,.mov,.avi"
               className="hidden"
               onChange={(e) => {
                 if (e.target.files) addFiles(e.target.files);
@@ -462,7 +577,33 @@ export function ConverterTab({ lang }: ConverterTabProps) {
             </span>
           </div>
 
-          {currentSpec.lossless ? (
+          {/* One-Click WhatsApp Voice Note Preset */}
+          <button
+            type="button"
+            onClick={handleToggleWhatsappVoice}
+            className="mb-3 flex w-full items-center justify-between rounded-xl border px-3 py-2 text-xs font-bold transition cursor-pointer"
+            style={{
+              background: whatsappVoice ? 'var(--success-soft)' : 'var(--bg-subtle)',
+              borderColor: whatsappVoice ? 'var(--success)' : 'var(--border-color)',
+              color: whatsappVoice ? 'var(--success)' : 'var(--text-main)',
+            }}
+          >
+            <span>🎙️ {t.whatsappPreset}</span>
+            {whatsappVoice && <Check className="h-4 w-4 shrink-0" />}
+          </button>
+
+          {whatsappVoice ? (
+            <div
+              className="rounded-xl border p-3 text-xs leading-relaxed"
+              style={{
+                background: 'var(--success-soft)',
+                borderColor: 'var(--border-color)',
+                color: 'var(--success)',
+              }}
+            >
+              {t.whatsappActiveNote}
+            </div>
+          ) : currentSpec.lossless ? (
             <div
               className="rounded-xl border p-3.5 text-xs leading-relaxed"
               style={{
@@ -478,6 +619,18 @@ export function ConverterTab({ lang }: ConverterTabProps) {
             </div>
           ) : (
             <div>
+              {selectedFormat === 'm4r' && (
+                <div
+                  className="mb-2.5 rounded-xl border p-2.5 text-[11px] font-semibold"
+                  style={{
+                    background: 'var(--accent-soft)',
+                    borderColor: 'var(--border-color)',
+                    color: 'var(--accent)',
+                  }}
+                >
+                  📱 {t.m4rNotice}
+                </div>
+              )}
               <label
                 className="mb-2 block text-xs font-bold"
                 style={{ color: 'var(--text-muted)' }}
@@ -524,7 +677,27 @@ export function ConverterTab({ lang }: ConverterTabProps) {
               color: 'var(--text-main)',
             }}
           >
-            <span>{t.advancedToggle}</span>
+            <span className="flex items-center gap-2">
+              <span>{t.advancedToggle}</span>
+              {(sampleRate !== 'original' ||
+                channels !== 'original' ||
+                volume !== 100 ||
+                normalize ||
+                speed !== 1 ||
+                pitchSemitones !== 0 ||
+                trimSilence ||
+                Boolean(metaTitle.trim() || metaArtist.trim() || metaAlbum.trim())) && (
+                <span
+                  className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                  style={{
+                    background: 'var(--accent-soft)',
+                    color: 'var(--accent)',
+                  }}
+                >
+                  {t.advancedActive}
+                </span>
+              )}
+            </span>
             {showAdvanced ? (
               <ChevronUp className="h-4 w-4" />
             ) : (
@@ -633,7 +806,45 @@ export function ConverterTab({ lang }: ConverterTabProps) {
                 />
               </div>
 
-              {/* Normalize */}
+              {/* Speed & Pitch */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[11px] font-semibold">
+                    <span style={{ color: 'var(--text-muted)' }}>{t.speedLabel}</span>
+                    <span dir="ltr" style={{ color: 'var(--accent)' }}>
+                      {speed.toFixed(2)}×
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={2.0}
+                    step={0.05}
+                    value={speed}
+                    onChange={(e) => setSpeed(Number(e.target.value))}
+                    className="w-full"
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[11px] font-semibold">
+                    <span style={{ color: 'var(--text-muted)' }}>{t.pitchLabel}</span>
+                    <span dir="ltr" style={{ color: 'var(--accent)' }}>
+                      {pitchSemitones > 0 ? `+${pitchSemitones}` : pitchSemitones} st
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-6}
+                    max={6}
+                    step={1}
+                    value={pitchSemitones}
+                    onChange={(e) => setPitchSemitones(Number(e.target.value))}
+                    className="w-full"
+                  />
+                </div>
+              </div>
+
+              {/* Normalize & Auto-Trim Silence */}
               <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
                 <input
                   type="checkbox"
@@ -642,6 +853,16 @@ export function ConverterTab({ lang }: ConverterTabProps) {
                   className="h-4 w-4 rounded"
                 />
                 <span>{t.normalize}</span>
+              </label>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={trimSilence}
+                  onChange={(e) => setTrimSilence(e.target.checked)}
+                  className="h-4 w-4 rounded"
+                />
+                <span>{t.trimSilenceLabel}</span>
               </label>
 
               {/* Metadata */}
@@ -868,15 +1089,24 @@ export function ConverterTab({ lang }: ConverterTabProps) {
                         <>
                           <button
                             type="button"
+                            disabled={loadingPreviewId === item.id}
                             onClick={() => togglePreview(item)}
-                            className="ff-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                            className="ff-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-60"
                           >
-                            {isPlaying ? (
+                            {loadingPreviewId === item.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : isPlaying ? (
                               <Square className="h-3.5 w-3.5" />
                             ) : (
                               <Play className="h-3.5 w-3.5" />
                             )}
-                            <span>{isPlaying ? t.stopPreview : t.preview}</span>
+                            <span>
+                              {loadingPreviewId === item.id
+                                ? t.previewLoading
+                                : isPlaying
+                                  ? t.stopPreview
+                                  : t.preview}
+                            </span>
                           </button>
                           <button
                             type="button"
@@ -948,7 +1178,16 @@ export function ConverterTab({ lang }: ConverterTabProps) {
                       style={{ color: 'var(--danger)' }}
                     >
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">{item.error}</span>
+                      <span className="break-words">{item.error}</span>
+                    </div>
+                  )}
+                  {item.previewError && (
+                    <div
+                      className="mt-2 flex items-center gap-1.5 text-xs"
+                      style={{ color: 'var(--warning)' }}
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{item.previewError}</span>
                     </div>
                   )}
                 </div>
