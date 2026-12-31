@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Combine, Globe, Image as ImageIcon, Music, Scissors } from 'lucide-react';
+import { Combine, Film, Globe, Image as ImageIcon, Music, Scissors } from 'lucide-react';
 import { Lang, translations } from './i18n/translations';
 import { SkinId } from './themes/skins';
 import { EngineStatus, ffmpegEngine } from './engine/ffmpegClient';
 import { Header } from './components/Header';
 import { ConverterTab } from './components/ConverterTab';
+import { VideoConverterTab } from './components/VideoConverterTab';
 import { ImageConverterTab } from './components/ImageConverterTab';
 import { CutterTab } from './components/CutterTab';
 import { JoinerTab } from './components/JoinerTab';
 import { UrlDownloaderTab } from './components/UrlDownloaderTab';
 
-type TabId = 'converter' | 'images' | 'cutter' | 'joiner' | 'url';
+type TabId = 'converter' | 'video' | 'images' | 'cutter' | 'joiner' | 'url';
 
 export function App() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -63,6 +64,14 @@ export function App() {
       tint: '#4f46e5',
     },
     {
+      id: 'video',
+      label: t.tabVideo,
+      sub: t.tabVideoSub,
+      icon: Film,
+      tint: '#2563eb',
+      badge: 'GIF',
+    },
+    {
       id: 'images',
       label: t.tabImages,
       sub: t.tabImagesSub,
@@ -111,7 +120,7 @@ export function App() {
           </p>
 
           <nav
-            className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5"
+            className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6"
             aria-label="Tools"
           >
             {tabs.map((tab) => {
@@ -176,6 +185,9 @@ export function App() {
         {/* Keep tabs mounted via hidden classes so user queues/files persist when switching tools */}
         <div className={activeTab === 'converter' ? 'block' : 'hidden'}>
           <ConverterTab lang={lang} />
+        </div>
+        <div className={activeTab === 'video' ? 'block' : 'hidden'}>
+          <VideoConverterTab lang={lang} />
         </div>
         <div className={activeTab === 'images' ? 'block' : 'hidden'}>
           <ImageConverterTab lang={lang} />
